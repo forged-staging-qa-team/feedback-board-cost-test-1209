@@ -294,3 +294,155 @@ describe('anonymous posting is unchanged', () => {
     expect(res.headers['set-cookie']).toBeUndefined();
   });
 });
+
+describe('sign-up and sign-in attempt limit', () => {
+  const WAIT = { error: 'Too many attempts. Please wait a few minutes and try again.' };
+  // Supertest always connects from 127.0.0.1, so the client address is set
+  // per request through a test-only header, without enabling trust proxy.
+  const from = (target) => (req, res) => {
+    Object.defineProperty(req, 'ip', { value: req.headers['x-test-ip'] ?? '127.0.0.1', configurable: true });
+    target(req, res);
+  };
+  const postFrom = (target, ip, url, body = creds) =>
+    own(request(from(target)).post(url)).set('X-Test-IP', ip).send(body);
+
+  it('handles the first 20 signup or signin attempts from one address, then returns 429 with Retry-After', async () => {
+    const statuses = [];
+    for (let i = 0; i < 20; i++) {
+      const res = await postFrom(app, '203.0.113.7', i % 2 ? '/api/signin' : '/api/signup', { email: `u${i}@example.com`, password: 'correct horse' });
+      statuses.push(res.status);
+    }
+    // Sign-ups succeed; sign-ins of the other half's emails get 401, all handled normally.
+    expect(statuses).toEqual(Array.from({ length: 20 }, (_, i) => (i % 2 ? 401 : 201)));
+    for (const url of ['/api/signin', '/api/signup']) {
+      const res = await postFrom(app, '203.0.113.7', url, { email: 'new@example.com', password: 'correct horse' });
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual(WAIT);
+      expect(res.headers['retry-after']).toBe(String(15 * 60));
+      expect(res.headers['set-cookie']).toBeUndefined();
+    }
+    expect(db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'new@example.com'").get().n).toBe(0);
+    // Another address is not affected.
+    expect((await postFrom(app, '198.51.100.1', '/api/signup', creds)).status).toBe(201);
+  });
+
+  it('gives Retry-After as the whole seconds until the oldest attempt is 15 minutes old, with a fake clock', async () => {
+    let t = 0;
+    const limited = createApp({ db, attemptLimit: { now: () => t } });
+    await postFrom(limited, '203.0.113.7', '/api/signin');
+    t = 90_500;
+    for (let i = 0; i < 19; i++) await postFrom(limited, '203.0.113.7', '/api/signin');
+    t = 100_000;
+    const res = await postFrom(limited, '203.0.113.7', '/api/signin');
+    expect(res.status).toBe(429);
+    expect(res.headers['retry-after']).toBe(String(15 * 60 - 100));
+    t = 15 * 60 * 1000;
+    expect((await postFrom(limited, '203.0.113.7', '/api/signin')).status).toBe(401);
+    expect((await postFrom(limited, '203.0.113.7', '/api/signin')).status).toBe(429);
+  });
+
+  it('counts IPv6 addresses by /64 and IPv4-mapped addresses as IPv4', async () => {
+    for (let i = 0; i < 20; i++) await postFrom(app, `2001:db8:1:2::${(i + 1).toString(16)}`, '/api/signin');
+    expect((await postFrom(app, '2001:db8:1:2:ffff::99', '/api/signin')).status).toBe(429);
+    expect((await postFrom(app, '2001:db8:1:3::1', '/api/signin')).status).toBe(401);
+
+    for (let i = 0; i < 10; i++) await postFrom(app, '192.0.2.5', '/api/signin');
+    for (let i = 0; i < 10; i++) await postFrom(app, '::ffff:192.0.2.5', '/api/signin');
+    expect((await postFrom(app, '192.0.2.5', '/api/signin')).status).toBe(429);
+  });
+
+  it('does not enable trust proxy: X-Forwarded-For does not change the address', async () => {
+    expect(app.get('trust proxy')).toBe(false);
+    for (let i = 0; i < 20; i++) {
+      await own(request(app).post('/api/signin')).set('X-Forwarded-For', `10.0.0.${i}`).send(creds);
+    }
+    const res = await own(request(app).post('/api/signin')).set('X-Forwarded-For', '10.0.1.1').send(creds);
+    expect(res.status).toBe(429);
+  });
+
+  it('with a full table of active addresses, a new address is handled normally and tracked counts are unchanged', async () => {
+    const warn = vi.fn();
+    const capped = createApp({ db, attemptLimit: { maxAddresses: 2, warn } });
+    for (let i = 0; i < 15; i++) await postFrom(capped, '192.0.2.1', '/api/signin');
+    for (let i = 0; i < 5; i++) await postFrom(capped, '192.0.2.2', '/api/signin');
+    for (let i = 0; i < 25; i++) {
+      expect((await postFrom(capped, '192.0.2.3', '/api/signin')).status).toBe(401);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    // 192.0.2.1 still has 15 counted: 5 more go through, the 21st is refused.
+    for (let i = 0; i < 5; i++) expect((await postFrom(capped, '192.0.2.1', '/api/signin')).status).toBe(401);
+    expect((await postFrom(capped, '192.0.2.1', '/api/signin')).status).toBe(429);
+    // 192.0.2.2 still has 5 counted: 15 more go through.
+    for (let i = 0; i < 15; i++) expect((await postFrom(capped, '192.0.2.2', '/api/signin')).status).toBe(401);
+    expect((await postFrom(capped, '192.0.2.2', '/api/signin')).status).toBe(429);
+  });
+
+  it('counts malformed, non-JSON and oversized requests, and refuses them with 429 once over the limit', async () => {
+    const ip = '203.0.113.9';
+    const raw = (url) => own(request(from(app)).post(url)).set('X-Test-IP', ip);
+    const big = JSON.stringify({ email: creds.email, password: 'x'.repeat(11 * 1024) });
+    const kinds = [
+      ['malformed', (url) => raw(url).set('Content-Type', 'application/json').send('{nope'), 400],
+      ['not JSON', (url) => raw(url).type('form').send('email=a@b.co'), 415],
+      ['bad charset', (url) => raw(url).set('Content-Type', 'application/json; charset=latin1').send('{}'), 415],
+      ['oversized', (url) => raw(url).set('Content-Type', 'application/json').send(big), 413],
+      ['oversized gzip', (url) => raw(url).set('Content-Type', 'application/json').set('Content-Encoding', 'gzip').serialize((b) => b).send(gzipSync(big)), 413],
+    ];
+    // Under the limit these behave as before, and each one counts: 4 rounds of 5 = 20.
+    for (let round = 0; round < 4; round++) {
+      for (const [name, send, status] of kinds) {
+        const res = await send(round % 2 ? '/api/signin' : '/api/signup');
+        expect(res.status, `${name} round ${round}`).toBe(status);
+      }
+    }
+    for (const url of ['/api/signup', '/api/signin']) {
+      for (const [name, send] of kinds) {
+        const res = await send(url);
+        expect(res.status, `${url} ${name}`).toBe(429);
+        expect(res.body).toEqual(WAIT);
+        expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+      }
+      expect((await postFrom(app, ip, url)).status).toBe(429);
+    }
+  });
+
+  it('does not count cross-origin requests, which get 403 as before', async () => {
+    const ip = '203.0.113.10';
+    for (let i = 0; i < 30; i++) {
+      const res = await request(from(app)).post('/api/signin').set('X-Test-IP', ip).set('Host', '127.0.0.1').set('Origin', 'http://evil.example').send(creds);
+      expect(res.status).toBe(403);
+    }
+    expect((await postFrom(app, ip, '/api/signup')).status).toBe(201);
+  });
+
+  it('never limits sign-out, me or posting ideas', async () => {
+    const ip = '203.0.113.11';
+    for (let i = 0; i < 21; i++) await postFrom(app, ip, '/api/signin');
+    expect((await postFrom(app, ip, '/api/signin')).status).toBe(429);
+    for (let i = 0; i < 25; i++) {
+      expect((await postFrom(app, ip, '/api/signout', {})).status).toBe(204);
+      expect((await request(from(app)).get('/api/me').set('X-Test-IP', ip)).status).toBe(200);
+      const idea = await request(from(app)).post('/api/ideas').set('X-Test-IP', ip).send({ title: 'Dark mode', description: 'Please.' });
+      expect(idea.status).toBe(201);
+    }
+  });
+
+  it('keeps separate counts for two apps', async () => {
+    const other = createApp({ db });
+    for (let i = 0; i < 20; i++) await postFrom(app, '203.0.113.12', '/api/signin');
+    expect((await postFrom(app, '203.0.113.12', '/api/signin')).status).toBe(429);
+    expect((await postFrom(other, '203.0.113.12', '/api/signin')).status).toBe(401);
+  });
+
+  it('registers no process exit or signal handler and keeps its state in memory only', async () => {
+    const events = ['exit', 'beforeExit', 'SIGTERM', 'SIGINT', 'SIGHUP'];
+    const listeners = () => events.map((e) => process.listenerCount(e));
+    const before = listeners();
+    const fresh = createApp({ db: openDatabase(':memory:') });
+    for (let i = 0; i < 22; i++) await postFrom(fresh, '203.0.113.13', '/api/signin');
+    expect(listeners()).toEqual(before);
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../src/attempt-limit.js', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/node:fs|node:sqlite|node:os|process\.on|process\.once/);
+  });
+});
