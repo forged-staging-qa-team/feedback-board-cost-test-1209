@@ -7,8 +7,16 @@ export function countChars(value) {
   return Array.from(value).length;
 }
 
+// Replaces each unpaired UTF-16 surrogate with U+FFFD, as String#toWellFormed
+// does. Stored text is UTF-8, which cannot hold a lone surrogate, so this keeps
+// the stored idea identical to the one the server returns and the page counts.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export function wellFormed(value) {
+  return value.replace(LONE_SURROGATE, '\uFFFD');
+}
+
 function check(value, label, max) {
-  const text = typeof value === 'string' ? value.trim() : '';
+  const text = typeof value === 'string' ? wellFormed(value).trim() : '';
   if (text === '') return { text, error: `Add a ${label}.` };
   if (countChars(text) > max) return { text, error: `Keep the ${label} to ${max} characters or fewer.` };
   return { text, error: undefined };
