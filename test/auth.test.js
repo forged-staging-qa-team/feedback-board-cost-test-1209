@@ -253,6 +253,17 @@ describe('sameOriginGuard', () => {
     }
   });
 
+  it('refuses an Origin or Referer with another scheme on the same host', async () => {
+    for (const origin of ['https://ideas.test', 'https://ideas.test:80', 'ws://ideas.test']) {
+      const res = await post().set('Host', 'ideas.test').set('Origin', origin).set('Content-Type', 'application/json').send('{}');
+      expect(res.status, origin).toBe(403);
+    }
+    const referer = await post().set('Host', 'ideas.test').set('Referer', 'https://ideas.test/').set('Content-Type', 'application/json').send('{}');
+    expect(referer.status).toBe(403);
+    const ok = await post().set('Host', 'ideas.test:80').set('Origin', 'http://ideas.test').set('Content-Type', 'application/json').send('{}');
+    expect(ok.status).toBe(201);
+  });
+
   it('refuses when both Origin and Referer are missing', async () => {
     const res = await post().set('Host', 'ideas.test').set('Content-Type', 'application/json').send('{}');
     expect(res.status).toBe(403);
