@@ -940,6 +940,18 @@ describe('votes follow the account', () => {
     expect([countOf(2), pressedOf(2)]).toEqual(['1 vote', 'false']);
   });
 
+  it('an earlier account\'s refresh arriving after sign-out or before the new account\'s refresh changes nothing', async () => {
+    await loaded(null, [idea(1, 'One', { votes: 2 })]);
+    await signIn('a@example.com');
+    await signOut();
+    answer(lists[1], 200, [idea(1, 'One', { votes: 9, voted: true })]);
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['2 votes', 'false']);
+    await signIn('b@example.com');
+    expect(listGets()).toHaveLength(3);
+    expect([countOf(1), pressedOf(1)]).toEqual(['2 votes', 'false']);
+  });
+
   it('the first list load, sent before signing in, builds the cards with their counts and none pressed', async () => {
     start();
     answer(me[0], 200, { email: null });
