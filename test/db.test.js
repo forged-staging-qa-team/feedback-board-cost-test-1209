@@ -3,7 +3,7 @@ import request from 'supertest';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openDatabase } from '../src/db.js';
+import { openDatabase, foldEmail } from '../src/db.js';
 import { createApp } from '../src/app.js';
 
 const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
@@ -65,6 +65,49 @@ describe('users and sessions', () => {
     ins.run(a);
     expect(() => ins.run(b)).toThrow(/UNIQUE/);
     expect(db.prepare('SELECT COUNT(*) c FROM users').get().c).toBe(1);
+  });
+  it.each([
+    ['ẞ@example.com', 'ß@example.com'],
+    ['ß@example.com', 'ẞ@example.com'],
+    ['ẞ@example.com', 'SS@example.com'],
+    ['ss@example.com', 'ß@example.com'],
+    ['ſ@example.com', 's@example.com'],
+    ['ﬁ@example.com', 'FI@example.com'],
+    ['µ@example.com', 'Μ@example.com'],
+    ['ς@example.com', 'Σ@example.com'],
+    ['ᏸ@example.com', 'Ᏸ@example.com'],
+    ['ꭰ@example.com', 'Ꭰ@example.com'],
+    ['İ@example.com', 'i\u0307@example.com'],
+  ])('refuses emails equal under Unicode case folding: %s vs %s', (a, b) => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')");
+    ins.run(a);
+    expect(() => ins.run(b)).toThrow(/UNIQUE/);
+    expect(db.prepare('SELECT COUNT(*) c FROM users').get().c).toBe(1);
+  });
+  it.each([
+    ['ı@example.com', 'i@example.com'],
+    ['i@example.com', 'ı@example.com'],
+    ['ı@example.com', 'I@example.com'],
+    ['İ@example.com', 'i@example.com'],
+    ['İ@example.com', 'ı@example.com'],
+    ['ǰ@example.com', 'j@example.com'],
+  ])('accepts emails that Unicode case folding keeps apart: %s and %s', (a, b) => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')");
+    ins.run(a);
+    ins.run(b);
+    expect(db.prepare('SELECT email FROM users ORDER BY id').all().map((r) => r.email)).toEqual([a, b]);
+  });
+  it('folds case the way Unicode full case folding does', () => {
+    expect(foldEmail('ẞ')).toBe('ss');
+    expect(foldEmail('ß')).toBe('ss');
+    expect(foldEmail('ı')).toBe('ı');
+    expect(foldEmail('I')).toBe('i');
+    expect(foldEmail('İ')).toBe('i\u0307');
+    expect(foldEmail('ΣΟΦΊΑ')).toBe(foldEmail('σοφίας'.slice(0, 5)));
+    expect(foldEmail('Ꭰ')).toBe('Ꭰ');
+    expect(foldEmail('ꭰ')).toBe('Ꭰ');
   });
   it('accepts distinct non-ASCII emails and keeps the email as typed', () => {
     const db = openDatabase(':memory:');
