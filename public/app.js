@@ -314,6 +314,16 @@ function listUrl(sort) {
 // the list or its messages, so a late answer from an earlier switch, success
 // or failure, is dropped whole. This token is separate from the vote epoch
 // and send order, which still decide what each answer does to a card.
+// Whether an element shows in the window: at least partly, or (`whole`)
+// entirely. An element with no box (not drawn) is never on screen.
+function onScreen(doc, element, whole) {
+  const view = doc.defaultView;
+  const height = view?.innerHeight || doc.documentElement?.clientHeight || 0;
+  const rect = element.getBoundingClientRect?.();
+  if (!rect || !height || rect.height <= 0) return false;
+  return whole ? rect.top >= 0 && rect.bottom <= height : rect.bottom > 0 && rect.top < height;
+}
+
 function loadList(doc, sort) {
   const voting = votingFor(doc);
   const { list } = ideaSection(doc);
@@ -351,7 +361,10 @@ function loadList(doc, sort) {
     // Moving a card detaches it, which drops keyboard focus from a control
     // inside it. The control focused when the answer arrives gets focus back
     // if its card is still listed; focus anywhere else is left alone.
+    // A control that was on screen is kept on screen after its card moves;
+    // one that was already scrolled away does not pull the page to it.
     const focused = list.contains(doc.activeElement) ? doc.activeElement : null;
+    const wasOnScreen = focused ? onScreen(doc, focused, false) : false;
     const kept = new Set();
     const shown = ideas.map((idea) => {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
@@ -364,7 +377,12 @@ function loadList(doc, sort) {
     for (const item of current) {
       if (!kept.has(item) && !before.has(item)) insertInOrder(list, item);
     }
-    if (focused && list.contains(focused) && doc.activeElement !== focused) focused.focus({ preventScroll: true });
+    if (focused && list.contains(focused)) {
+      if (doc.activeElement !== focused) focused.focus({ preventScroll: true });
+      if (doc.activeElement === focused && wasOnScreen && !onScreen(doc, focused, true)) {
+        focused.scrollIntoView?.({ block: 'nearest' });
+      }
+    }
     finish('ready');
   })();
 }
