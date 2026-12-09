@@ -491,6 +491,9 @@ describe('votes on cards', () => {
   const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
   const voteCalls = () => fetchMock.mock.calls.filter(([url]) => /\/vote$/.test(url));
   const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
+  // Signed in from the first /api/me answer: the first list load plus the one
+  // refresh that sign-in sends. A vote never adds to this.
+  const SIGNED_IN_GETS = 2;
   const deferred = () => {
     const pending = [];
     const call = () => new Promise((resolve) => pending.push(resolve));
@@ -515,6 +518,7 @@ describe('votes on cards', () => {
     if (wait) {
       await bar.ready;
       await loaded;
+      await flush();
     }
     return { bar, loaded };
   }
@@ -522,15 +526,16 @@ describe('votes on cards', () => {
 
   it('shows the total and a Vote button on loaded cards, signed in or out', async () => {
     const items = [idea(3, 'Three', { votes: 5, voted: true }), idea(2, 'Two', { votes: 1 }), idea(1, 'One', { votes: undefined })];
-    for (const me of [{ email: 'me@example.com' }, { email: null }]) {
+    // A signed-out page never shows a pressed button, whatever the list says.
+    for (const [me, pressed] of [[{ email: 'me@example.com' }, 'true'], [{ email: null }, 'false']]) {
       await start({ list: reply(200, items), me });
       expect(card(3).querySelector('.votes').textContent).toBe('5 votes');
       expect(card(2).querySelector('.votes').textContent).toBe('1 vote');
       expect(card(1).querySelector('.votes').textContent).toBe('0 votes');
       expect(voteButton(2).textContent).toBe('Vote');
       expect(voteButton(2).getAttribute('aria-pressed')).toBe('false');
-      expect(voteButton(3).getAttribute('aria-pressed')).toBe('true');
-      expect(voteButton(3).textContent).toBe('Voted');
+      expect(voteButton(3).getAttribute('aria-pressed')).toBe(pressed);
+      expect(voteButton(3).textContent).toBe(pressed === 'true' ? 'Voted' : 'Vote');
       expect(voteButton(2).getAttribute('aria-label')).toContain('Two');
     }
   });
@@ -599,7 +604,7 @@ describe('votes on cards', () => {
     expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
     expect(card(1)).toBe(element);
     expect(order()).toEqual(['2', '1']);
-    expect(listGets()).toHaveLength(1);
+    expect(listGets()).toHaveLength(SIGNED_IN_GETS);
   });
 
   it('a double click sends one request and disables the button meanwhile', async () => {
@@ -635,7 +640,7 @@ describe('votes on cards', () => {
     await clickVote(1);
     expect(alertOf(1).textContent).toBe('');
     expect(card(1).querySelector('.votes').textContent).toBe('5 votes');
-    expect(listGets()).toHaveLength(1);
+    expect(listGets()).toHaveLength(SIGNED_IN_GETS);
   });
 
   it('a failed unvote puts back the voted state', async () => {
@@ -664,12 +669,13 @@ describe('votes on cards', () => {
     expect(alertOf(1).textContent).toBe('');
     expect($('account-form').hidden).toBe(false);
     expect($('account-message').textContent).toBe('Sign in to vote.');
-    expect(listGets()).toHaveLength(1);
+    expect(listGets()).toHaveLength(SIGNED_IN_GETS);
   });
 
   it.each([
     ['vote', { votes: 4, voted: false }, 'POST', '4 votes', 'false'],
-    ['unvote', { votes: 6, voted: true }, 'DELETE', '6 votes', 'true'],
+    // The 401 signs the bar out, and a signed-out page shows nothing pressed.
+    ['unvote', { votes: 6, voted: true }, 'DELETE', '6 votes', 'false'],
     ['vote on a 1-vote idea', { votes: 1, voted: false }, 'POST', '1 vote', 'false'],
   ])('a 401 while the bar still shows signed in (%s) signs the bar out, opens sign-in and keeps the count', async (_n, state, method, label, pressed) => {
     const changes = [];
@@ -689,7 +695,7 @@ describe('votes on cards', () => {
     expect(voteButton(1).getAttribute('aria-pressed')).toBe(pressed);
     expect(voteButton(1).disabled).toBe(false);
     expect(alertOf(1).textContent).toBe('');
-    expect(listGets()).toHaveLength(1);
+    expect(listGets()).toHaveLength(SIGNED_IN_GETS);
     // A later click is now a signed-out click: nothing is sent.
     await clickVote(1);
     expect(voteCalls()).toHaveLength(1);
@@ -746,7 +752,7 @@ describe('votes on cards', () => {
     expect(card(5).querySelector('.votes').textContent).toBe('1 vote');
     expect(voteButton(5).getAttribute('aria-pressed')).toBe('true');
     expect(voteButton(5).disabled).toBe(false);
-    expect(listGets()).toHaveLength(1);
+    expect(listGets()).toHaveLength(SIGNED_IN_GETS);
   });
 
   it('moves a kept card to the server position without replacing its element', async () => {
