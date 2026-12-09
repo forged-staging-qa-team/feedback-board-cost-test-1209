@@ -577,7 +577,8 @@ export function initAccountBar(doc, fetchImpl) {
   }
 
   // `initial` marks the first /api/me answer: only a signed-in answer counts
-  // as an account change for the cards' vote state.
+  // as an account change for the cards' vote state. Returns whether the
+  // account shown changed.
   function setUser(email, initial = false) {
     const known = typeof email === 'string' && email !== '';
     userGeneration += 1;
@@ -590,7 +591,7 @@ export function initAccountBar(doc, fetchImpl) {
     signedOut.hidden = known;
     if (known) closeForm();
     show(barStatus, '');
-    if (!changed) return;
+    if (!changed) return false;
     if (!initial || known) accountChanged(doc, known);
     for (const listener of [...listeners]) {
       try {
@@ -599,6 +600,7 @@ export function initAccountBar(doc, fetchImpl) {
         // A broken listener never breaks the bar.
       }
     }
+    return true;
   }
 
   function resetSubmit() {
@@ -729,7 +731,9 @@ export function initAccountBar(doc, fetchImpl) {
         body: '{}',
       });
       if (response.status !== 204 && response.status !== 200) throw new Error('bad status');
-      setUser(null);
+      // A vote 401 may have signed the bar out while this was pending and kept
+      // its card pressed: a completed sign-out still unpresses every card.
+      if (!setUser(null)) accountChanged(doc, false);
       signInButton.focus();
     } catch {
       show(barStatus, SIGN_OUT_ERROR);
