@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
+import { postedLabel } from '../public/format.js';
 import { TITLE_MAX, DESCRIPTION_MAX } from '../public/validate.js';
-import { initIdeaForm } from '../public/app.js';
+import { initIdeaForm, initIdeaList } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 
@@ -281,5 +282,145 @@ describe('posting', () => {
     expect($('ideas-list').children).toHaveLength(0);
     expect($('submit').disabled).toBe(false);
     expect($('submit').textContent).toBe('Post idea');
+  });
+});
+
+describe('idea list', () => {
+  const idea = (id, title, description = 'd', created_at = '2020-04-15T12:00:00.000Z') => ({ id, title, description, created_at });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // Routes GET to the list reply and POST to the post reply.
+  function setupList({ list, post }) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url, init) => (init?.method === 'POST' ? post() : list()));
+    initIdeaForm(doc, fetchMock);
+    const loaded = initIdeaList(doc, fetchMock);
+    return loaded;
+  }
+  const titles = () => [...$('ideas-list').querySelectorAll('h3')].map((h) => h.textContent);
+  const visible = (id) => !$(id).hidden;
+
+  it('loads once and renders every idea as text in server order with date and count', async () => {
+    const items = [
+      idea(3, '<b>Third</b>', '<img src=x onerror=alert(1)>', '2020-04-15T12:00:00.000Z'),
+      idea(2, 'Second', 'line one\nline two'),
+      idea(1, 'First'),
+    ];
+    await setupList({ list: reply(200, items) });
+    const gets = fetchMock.mock.calls.filter(([, init]) => !init);
+    expect(gets).toHaveLength(1);
+    expect(gets[0][0]).toBe('/api/ideas');
+    expect(titles()).toEqual(['<b>Third</b>', 'Second', 'First']);
+    const first = $('ideas-list').querySelector('li');
+    expect(first.querySelector('p').textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(first.querySelector('b, img')).toBeNull();
+    const time = first.querySelector('time');
+    expect(time.textContent).toBe('Posted Apr 15, 2020');
+    expect(time.getAttribute('datetime')).toBe('2020-04-15T12:00:00.000Z');
+    expect($('ideas-list').querySelectorAll('li')[1].querySelector('p').textContent).toBe('line one\nline two');
+    expect($('ideas-count').textContent).toBe('3 ideas');
+    expect(visible('ideas-count')).toBe(true);
+    expect(visible('ideas-empty')).toBe(false);
+    expect(visible('ideas-error')).toBe(false);
+    expect(visible('ideas-loading')).toBe(false);
+    expect(doc.querySelector('button:not(#submit)')).toBeNull();
+  });
+
+  it('shows the date without a year for the current year', async () => {
+    const now = new Date().toISOString();
+    await setupList({ list: reply(200, [idea(1, 'T', 'd', now)]) });
+    expect($('ideas-list').querySelector('time').textContent).toBe(postedLabel(now));
+    expect($('ideas-list').querySelector('time').textContent).not.toMatch(/\d{4}/);
+  });
+
+  it('says "1 idea" for a single idea', async () => {
+    await setupList({ list: reply(200, [idea(1, 'Only')]) });
+    expect($('ideas-count').textContent).toBe('1 idea');
+  });
+
+  it('shows nothing misleading while loading', async () => {
+    let resolve;
+    const loaded = setupList({ list: () => new Promise((r) => { resolve = r; }) });
+    expect(visible('ideas-loading')).toBe(true);
+    expect(visible('ideas-count')).toBe(false);
+    expect(visible('ideas-empty')).toBe(false);
+    expect(visible('ideas-error')).toBe(false);
+    resolve({ status: 200, json: async () => [] });
+    await loaded;
+    expect(visible('ideas-loading')).toBe(false);
+  });
+
+  it('shows the empty message and no count when there are no ideas', async () => {
+    await setupList({ list: reply(200, []) });
+    expect($('ideas-empty').textContent).toBe('No ideas yet. Be the first to post one.');
+    expect(visible('ideas-empty')).toBe(true);
+    expect($('ideas-count').hidden).toBe(false);
+    expect($('ideas-count').textContent).toBe('0 ideas');
+    expect(visible('ideas-error')).toBe(false);
+  });
+
+  it.each([
+    ['network error', () => Promise.reject(new Error('offline'))],
+    ['server error', reply(500, { error: 'x' })],
+    ['body that is not an array', reply(200, { ideas: [] })],
+    ['unreadable body', () => Promise.resolve({ status: 200, json: () => Promise.reject(new Error('bad json')) })],
+  ])('shows the load error, without the empty message or a count, on %s', async (_n, impl) => {
+    await setupList({ list: impl });
+    expect($('ideas-error').textContent).toBe("Couldn't load ideas. Refresh to try again.");
+    expect($('ideas-error').hidden).toBe(false);
+    expect($('ideas-error').getAttribute('role')).toBe('alert');
+    expect($('ideas-empty').hidden).toBe(true);
+    expect($('ideas-count').hidden).toBe(true);
+    expect($('ideas-count').textContent).toBe('');
+    expect(visible('ideas-loading')).toBe(false);
+  });
+
+  it('adds a posted idea at the top with its date, updates the count and clears the empty message', async () => {
+    await setupList({
+      list: reply(200, []),
+      post: reply(201, idea(9, 'Fresh', 'new', '2020-04-16T12:00:00.000Z')),
+    });
+    expect(visible('ideas-empty')).toBe(true);
+    type('title', 'Fresh');
+    type('description', 'new');
+    await submit();
+    expect(visible('ideas-empty')).toBe(false);
+    expect($('ideas-count').textContent).toBe('1 idea');
+    expect($('ideas-list').querySelector('time').textContent).toBe('Posted Apr 16, 2020');
+    await setupList({ list: reply(200, [idea(2, 'Old')]), post: reply(201, idea(9, 'Fresh')) });
+    type('title', 'Fresh');
+    type('description', 'new');
+    await submit();
+    expect(titles()).toEqual(['Fresh', 'Old']);
+    expect($('ideas-count').textContent).toBe('2 ideas');
+  });
+
+  it('does not show a post twice when it succeeds before the list arrives', async () => {
+    let resolve;
+    const loaded = setupList({
+      list: () => new Promise((r) => { resolve = r; }),
+      post: reply(201, idea(5, 'Mine')),
+    });
+    type('title', 'Mine');
+    type('description', 'd');
+    await submit();
+    expect(titles()).toEqual(['Mine']);
+    expect(visible('ideas-count')).toBe(false);
+    resolve({ status: 200, json: async () => [idea(5, 'Mine'), idea(4, 'Other')] });
+    await loaded;
+    expect(titles()).toEqual(['Mine', 'Other']);
+    expect($('ideas-count').textContent).toBe('2 ideas');
+  });
+
+  it('still posts and shows the idea when loading failed, without a count or empty message', async () => {
+    await setupList({ list: reply(500, {}), post: reply(201, idea(1, 'Mine')) });
+    type('title', 'Mine');
+    type('description', 'd');
+    await submit();
+    await tick();
+    expect(titles()).toEqual(['Mine']);
+    expect(visible('ideas-error')).toBe(true);
+    expect(visible('ideas-count')).toBe(false);
+    expect(visible('ideas-empty')).toBe(false);
   });
 });

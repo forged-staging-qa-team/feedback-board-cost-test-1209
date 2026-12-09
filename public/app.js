@@ -1,10 +1,86 @@
 import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
+import { postedLabel, countLabel } from './format.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
   { name: 'description', max: DESCRIPTION_MAX },
 ];
 const GENERIC_ERROR = "Couldn't post your idea. Please try again.";
+const LOAD_ERROR = "Couldn't load ideas. Refresh to try again.";
+const EMPTY_MESSAGE = 'No ideas yet. Be the first to post one.';
+
+// The list section keeps its load state in data-state on #ideas-list
+// ("loading" until the first response, then "ready" or "failed"), so the form
+// and the list logic, which only share the page, always agree on what to show.
+function ideaSection(doc) {
+  return {
+    list: doc.getElementById('ideas-list'),
+    count: doc.getElementById('ideas-count'),
+    loading: doc.getElementById('ideas-loading'),
+    error: doc.getElementById('ideas-error'),
+    empty: doc.getElementById('ideas-empty'),
+  };
+}
+
+function renderIdea(doc, idea) {
+  const item = doc.createElement('li');
+  const title = doc.createElement('h3');
+  const description = doc.createElement('p');
+  title.textContent = idea.title;
+  description.textContent = idea.description;
+  item.append(title, description);
+  if (idea.id != null) item.dataset.id = String(idea.id);
+  const label = postedLabel(idea.created_at);
+  if (label) {
+    const time = doc.createElement('time');
+    time.className = 'posted';
+    time.dateTime = idea.created_at;
+    time.textContent = label;
+    item.append(time);
+  }
+  return item;
+}
+
+function refreshIdeaSection(doc) {
+  const { list, count, loading, error, empty } = ideaSection(doc);
+  const state = list.dataset.state ?? 'loading';
+  const total = list.children.length;
+  loading.hidden = state !== 'loading';
+  error.hidden = state !== 'failed';
+  count.hidden = state !== 'ready';
+  count.textContent = state === 'ready' ? countLabel(total) : '';
+  empty.hidden = !(state === 'ready' && total === 0);
+  empty.textContent = empty.hidden ? '' : EMPTY_MESSAGE;
+  if (state === 'failed') error.textContent = LOAD_ERROR;
+}
+
+export function initIdeaList(doc, fetchImpl) {
+  const { list } = ideaSection(doc);
+  const finish = (state) => {
+    list.dataset.state = state;
+    refreshIdeaSection(doc);
+  };
+  list.dataset.state = 'loading';
+  refreshIdeaSection(doc);
+  return (async () => {
+    let ideas;
+    try {
+      const response = await fetchImpl('/api/ideas');
+      if (response.status !== 200) throw new Error('bad status');
+      ideas = await response.json();
+      if (!Array.isArray(ideas) || ideas.some((i) => !i || typeof i !== 'object')) throw new Error('bad body');
+    } catch {
+      return finish('failed');
+    }
+    // Ideas posted while loading are already on the page, at the top.
+    const known = new Set([...list.children].map((li) => li.dataset.id).filter(Boolean));
+    for (const idea of ideas) {
+      if (idea.id != null && known.has(String(idea.id))) continue;
+      list.append(renderIdea(doc, idea));
+    }
+    finish('ready');
+  })();
+}
 
 export function initIdeaForm(doc, fetchImpl) {
   const form = doc.getElementById('idea-form');
@@ -56,13 +132,9 @@ export function initIdeaForm(doc, fetchImpl) {
   }
 
   function addIdea(idea) {
-    const item = doc.createElement('li');
-    const title = doc.createElement('h3');
-    const description = doc.createElement('p');
-    title.textContent = idea.title;
-    description.textContent = idea.description;
-    item.append(title, description);
-    list.prepend(item);
+    if (idea.id != null && [...list.children].some((li) => li.dataset.id === String(idea.id))) return;
+    list.prepend(renderIdea(doc, idea));
+    refreshIdeaSection(doc);
   }
 
   // The page refuses whatever its counter shows as over the limit, even when
@@ -143,5 +215,7 @@ export function initIdeaForm(doc, fetchImpl) {
 }
 
 if (typeof document !== 'undefined' && document.getElementById('idea-form')) {
-  initIdeaForm(document, (...args) => fetch(...args));
+  const fetchImpl = (...args) => fetch(...args);
+  initIdeaForm(document, fetchImpl);
+  initIdeaList(document, fetchImpl);
 }
