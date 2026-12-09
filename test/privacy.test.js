@@ -98,6 +98,12 @@ describe('GET /privacy', () => {
       ['jos\u00e9@example.com', 'mailto:jos%C3%A9@example.com'],
       ['privacy@acme.example', 'mailto:privacy@acme.example'],
       ['first.last+tag@sub.example.com', 'mailto:first.last%2Btag@sub.example.com'],
+      // Only the last @ separates the domain; any @ before it is part of a
+      // quoted local part and is percent-encoded.
+      ['"privacy@team"@example.com', 'mailto:%22privacy%40team%22@example.com'],
+      ['"a@b@c"@example.com', 'mailto:%22a%40b%40c%22@example.com'],
+      ['"@"@example.com', 'mailto:%22%40%22@example.com'],
+      ['"x@y"@[192.0.2.1]', 'mailto:%22x%40y%22@%5B192.0.2.1%5D'],
     ];
     for (const [email, href] of cases) {
       const { text } = await get({ ...noEmail, contactEmail: email });
@@ -114,6 +120,9 @@ describe('GET /privacy', () => {
       expect(text).toContain(`>${email.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}</a>`);
     }
     expect(mailtoHref('privacy#team@example.com')).toBe('mailto:privacy%23team@example.com');
+    // With no @ at all there is no separator to keep literal.
+    expect(mailtoHref('privacy')).toBe('mailto:privacy');
+    expect(mailtoHref('"privacy@team"@example.com').match(/@/g)).toHaveLength(1);
   });
 
   it('shows Last updated month first', async () => {
