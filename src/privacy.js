@@ -6,9 +6,17 @@ export const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // The address as a mailto URL: percent-encoded so characters such as # ? % &
-// stay part of the recipient instead of starting a fragment or a query. The @
-// is kept as is. HTML-escape the result before putting it in an attribute.
-export const mailtoHref = (email) => `mailto:${encodeURIComponent(email.toWellFormed()).replace(/%40/g, '@')}`;
+// stay part of the recipient instead of starting a fragment or a query. Only
+// the last @ separates the local part from the domain (a domain has no @), so
+// it alone stays literal; any @ before it, as in "privacy@team"@example.com,
+// belongs to the local part and is encoded as %40. HTML-escape the result
+// before putting it in an attribute.
+export function mailtoHref(email) {
+  const address = email.toWellFormed();
+  const at = address.lastIndexOf('@');
+  if (at === -1) return `mailto:${encodeURIComponent(address)}`;
+  return `mailto:${encodeURIComponent(address.slice(0, at))}@${encodeURIComponent(address.slice(at + 1))}`;
+}
 
 const clean = (value) => (typeof value === 'string' ? value.trim() : '');
 
