@@ -47,8 +47,20 @@ describe('GET /privacy', () => {
     }
     expect(text).toMatch(/sends none of this to outside services/);
     expect(text).toMatch(/sign out, or after 30 days/);
-    expect(text).toMatch(/Each sign-up or sign-in attempt is counted for 15 minutes and then forgotten\./);
-    expect(text).toMatch(/forgotten with its last attempt, 15 minutes after your last sign-up or sign-in attempt\. They are kept only in memory/);
+    const keep = text.split('<h2>How long we keep it</h2>')[1].split('<h2>')[0];
+    // Retention is stated only for the attempts the limit records: refused
+    // attempts, and attempts from a new address while the limit is full, are
+    // never recorded, so no line may say every attempt is counted or kept.
+    expect(keep).toMatch(/Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made\./);
+    expect(keep).toMatch(/Your network address is forgotten with its last recorded attempt\./);
+    expect(keep).toMatch(/Refused attempts, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all\./);
+    expect(keep).toMatch(/Recorded attempts are kept only in memory and are lost when the app restarts\./);
+    expect(keep).not.toMatch(/Each sign-up or sign-in attempt is counted/);
+    expect(keep).not.toMatch(/after your last sign-up or sign-in attempt/);
+    expect(keep).not.toMatch(/\b(every|all) (sign-up or sign-in )?attempts?\b/i);
+    const collect = text.split('<h2>What we collect</h2>')[1].split('<h2>')[0];
+    expect(collect).toMatch(/network address[\s\S]*records? sign-up and sign-in attempts/);
+    expect(collect).not.toMatch(/count attempts per address/);
     expect(text).not.toMatch(/at most 15 minutes/);
     expect(text).toMatch(/kept until you ask us to delete them/);
     expect(text).toMatch(/no way for you to change or delete your account or an idea yourself/);

@@ -50,7 +50,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li><strong>Your password</strong>, when you create an account. We keep it only in scrambled, hashed form, never as you typed it.</li>
       <li><strong>When your account was created.</strong></li>
       <li><strong>A sign-in cookie</strong>, when you sign in. It holds a random token; we keep only a hash of the token, with the time your sign-in started and when it expires.</li>
-      <li><strong>Your network address</strong>, when you sign up or sign in. We count attempts per address in the app's memory only. It is never written to disk.</li>
+      <li><strong>Your network address</strong>, when you sign up or sign in. The app records sign-up and sign-in attempts per address, in its memory only, to limit repeated attempts. It is never written to disk.</li>
       <li><strong>The ideas people post</strong>: the title, the description and the time posted. Posting an idea asks for no name or email, and the app does not link an idea to an account. Whatever you write in the title or description is shown to everyone, so leave out anything that identifies you.</li>
     </ul>`);
 
@@ -72,7 +72,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>How long we keep it</h2>
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
-      <li>Each sign-up or sign-in attempt is counted for 15 minutes and then forgotten. Your network address is forgotten with its last attempt, 15 minutes after your last sign-up or sign-in attempt. They are kept only in memory and are lost when the app restarts.</li>
+      <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Refused attempts, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
       <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
     </ul>`);
 
