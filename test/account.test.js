@@ -250,6 +250,68 @@ describe('attempt limit', () => {
     expect((await signin({ email: 'nobody@example.com', password: 'password1' }, { ip })).status).toBe(401);
   });
 
+  it('keeps the limit across any 15 minutes, not per fixed window', async () => {
+    const ip = '203.0.113.4';
+    const start = clock.t;
+    expect((await signin({}, { ip })).status).toBe(400);
+    clock.t = start + ATTEMPT_WINDOW_MS - 1;
+    for (let i = 0; i < 18; i++) expect((await signin({}, { ip })).status).toBe(400);
+    // 20th attempt in the past 15 minutes, just before the first one ages out.
+    expect((await signin({}, { ip })).status).toBe(400);
+    expect((await signin({}, { ip })).status).toBe(429);
+    // The first attempt ages out exactly 15 minutes after it was made: one more is allowed.
+    clock.t = start + ATTEMPT_WINDOW_MS;
+    expect((await signin({}, { ip })).status).toBe(400);
+    const blocked = await signin(ACCOUNT, { ip });
+    expect(blocked.status).toBe(429);
+    // The other 19 were made at start + window - 1, so they age out 1 ms short of 15 minutes from now.
+    expect(blocked.headers['retry-after']).toBe(String(15 * 60));
+    clock.t = start + 2 * ATTEMPT_WINDOW_MS - 2;
+    expect((await signup({}, { ip })).status).toBe(429);
+    clock.t = start + 2 * ATTEMPT_WINDOW_MS - 1;
+    expect((await signup({}, { ip })).status).toBe(400);
+  });
+
+  it('spreads 20 attempts over 15 minutes and still refuses the 21st', async () => {
+    const ip = '203.0.113.5';
+    const start = clock.t;
+    for (let i = 0; i < 20; i++) {
+      clock.t = start + i * 45 * 1000;
+      expect((await signin({}, { ip })).status, `attempt ${i + 1}`).toBe(400);
+    }
+    clock.t = start + ATTEMPT_WINDOW_MS - 1;
+    expect((await signin({}, { ip })).status).toBe(429);
+    clock.t = start + ATTEMPT_WINDOW_MS;
+    expect((await signin({}, { ip })).status).toBe(400);
+    expect((await signin({}, { ip })).status).toBe(429);
+  });
+
+  it('keeps a blocked address blocked when many other addresses try in the same window', () => {
+    const limiter = app.locals.attemptLimiter;
+    const attempt = (ip) => {
+      const res = { status: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, json() { return this; } };
+      res.status = function status(code) { res.code = code; return res; };
+      res.code = 200;
+      limiter({ ip }, res, () => {});
+      return res;
+    };
+    for (let i = 0; i < 20; i++) expect(attempt('2001:db8::1').code).toBe(200);
+    expect(attempt('2001:db8::1').code).toBe(429);
+    for (let i = 0; i < 19; i++) expect(attempt('2001:db8::2').code).toBe(200);
+    for (let i = 3; i <= 10_002; i++) attempt(`2001:db8::${i.toString(16)}`);
+    expect(limiter.size()).toBeLessThanOrEqual(10_001);
+    // Neither the blocked address nor the one with 19 attempts gets a fresh count.
+    const blocked = attempt('2001:db8::1');
+    expect(blocked.code).toBe(429);
+    expect(blocked.headers['Retry-After']).toBe(String(15 * 60));
+    expect(attempt('2001:db8::2').code).toBe(200);
+    expect(attempt('2001:db8::2').code).toBe(429);
+    // Once the window passes, everything is pruned and addresses start fresh.
+    clock.t += ATTEMPT_WINDOW_MS;
+    expect(attempt('2001:db8::1').code).toBe(200);
+    expect(limiter.size()).toBe(1);
+  });
+
   it('prunes expired entries so memory does not grow', async () => {
     for (let i = 0; i < 5; i++) await signin({}, { ip: `192.0.2.${i}` });
     expect(app.locals.attemptLimiter.size()).toBe(5);
