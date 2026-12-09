@@ -86,7 +86,8 @@ export function createAttemptLimiter({
   // parallel arrays read from `head`. Attempt times never go down, so the
   // entry at `head` is the oldest attempt still tracked. Each entry is one
   // recorded attempt inside the window, so the queue is bounded by
-  // limit * maxAddresses entries.
+  // limit * maxAddresses entries. Slots before `head` are cleared as they are
+  // consumed and hold nothing.
   let queueKeys = [];
   let queueTimes = [];
   let head = 0;
@@ -99,6 +100,11 @@ export function createAttemptLimiter({
     while (head < queueTimes.length && expired(queueTimes[head], at)) {
       const key = queueKeys[head];
       const time = queueTimes[head];
+      // Release the consumed slot at once, so the address and its time are
+      // not left in the queue's backing arrays until it is emptied or
+      // compacted.
+      queueKeys[head] = undefined;
+      queueTimes[head] = undefined;
       head += 1;
       const times = table.get(key);
       if (!times) continue;
