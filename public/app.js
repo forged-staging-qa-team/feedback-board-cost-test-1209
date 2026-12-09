@@ -240,7 +240,13 @@ async function sendVote(doc, fetchImpl, id) {
     repaint(doc, id);
     // Only a 401 for the account still shown ends the session. One sent under
     // an earlier account is dropped whole: it never opens or switches a form.
-    if (outcome === 'signed-out') sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
+    if (outcome === 'signed-out') {
+      sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
+      // Ending the session unpressed every card, but this vote failed: the
+      // card keeps its exact pre-click state while sign-in opens.
+      state.voted = mine.before.voted;
+      repaint(doc, id);
+    }
   }
 }
 
