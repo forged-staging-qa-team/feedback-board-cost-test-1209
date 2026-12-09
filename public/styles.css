@@ -80,6 +80,7 @@ button:disabled {
 }
 
 #form-status { margin-top: var(--space-2); }
+#form-announce { margin: var(--space-2) 0 0; }
 
 .ideas { list-style: none; margin: 0; padding: 0; }
 .ideas li {

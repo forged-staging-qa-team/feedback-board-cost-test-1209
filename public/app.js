@@ -9,6 +9,7 @@ const FIELDS = [
 const GENERIC_ERROR = "Couldn't post your idea. Please try again.";
 const LOAD_ERROR = "Couldn't load ideas. Refresh to try again.";
 const EMPTY_MESSAGE = 'No ideas yet. Be the first to post one.';
+const POSTED_MESSAGE = 'Idea posted.';
 const SIGN_IN_TO_VOTE = 'Sign in to vote.';
 const VOTE_ERROR = "Couldn't save your vote. Please try again.";
 
@@ -47,7 +48,7 @@ const votingByDoc = new WeakMap();
 
 function votingFor(doc) {
   if (!votingByDoc.has(doc)) {
-    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, loadToken: 0, fetchImpl: null, started: false, listStarted: false });
+    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, loadToken: 0, sort: 'votes', fetchImpl: null, started: false, listStarted: false });
   }
   return votingByDoc.get(doc);
 }
@@ -266,28 +267,30 @@ function startVoting(doc, fetchImpl) {
   });
 }
 
-// Newest first, ties by higher id first: the same order GET /api/ideas uses.
-function sortKey(item) {
+// The order GET /api/ideas uses: "new" is newest first; "votes" is most votes
+// first, then newest. Ties go to the higher id either way.
+function sortKey(doc, item) {
   const time = Date.parse(item.dataset.createdAt ?? '');
   const id = Number(item.dataset.id);
-  return { time, id: Number.isFinite(id) ? id : -Infinity };
+  const state = item.dataset.id === undefined ? null : votingFor(doc).states.get(item.dataset.id);
+  // A card without a readable date counts as the oldest.
+  return { time: Number.isNaN(time) ? -Infinity : time, id: Number.isFinite(id) ? id : -Infinity, votes: Number.isFinite(state?.votes) ? state.votes : 0 };
 }
 
-function isNewer(a, b) {
+function isBefore(sort, a, b) {
+  if (sort === 'votes' && a.votes !== b.votes) return a.votes > b.votes;
   if (a.time !== b.time) return a.time > b.time;
   return a.id > b.id;
 }
 
-// Places an item before the first item it is newer than, so the list stays
-// newest first whichever order posts and the list response arrive in. An
-// item without a readable date goes to the top, as a fresh post would.
-function insertInOrder(list, item) {
-  const key = sortKey(item);
-  if (Number.isNaN(key.time)) return list.prepend(item);
-  const next = [...list.children].find((other) => {
-    const otherKey = sortKey(other);
-    return !Number.isNaN(otherKey.time) && isNewer(key, otherKey);
-  });
+// Places an item before the first card it sorts ahead of, so a new card lands
+// next to the cards the visitor sees and no other card moves. Votes count as
+// each card currently shows them.
+function insertInOrder(doc, list, item, sort) {
+  const key = sortKey(doc, item);
+  // An item without a readable date goes to the top, as a fresh post would.
+  if (key.time === -Infinity) return list.prepend(item);
+  const next = [...list.children].find((other) => isBefore(sort, key, sortKey(doc, other)));
   list.insertBefore(item, next ?? null);
 }
 
@@ -328,6 +331,7 @@ function loadList(doc, sort) {
   const voting = votingFor(doc);
   const { list } = ideaSection(doc);
   voting.loadToken += 1;
+  voting.sort = sort;
   const token = voting.loadToken;
   const snapshot = nextSnapshot(doc);
   // Cards on the page when this load starts; any other card was posted while
@@ -375,7 +379,7 @@ function loadList(doc, sort) {
     });
     list.replaceChildren(...shown);
     for (const item of current) {
-      if (!kept.has(item) && !before.has(item)) insertInOrder(list, item);
+      if (!kept.has(item) && !before.has(item)) insertInOrder(doc, list, item, sort);
     }
     if (focused && list.contains(focused)) {
       if (doc.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -415,6 +419,7 @@ export function initIdeaForm(doc, fetchImpl) {
   const form = doc.getElementById('idea-form');
   const button = doc.getElementById('submit');
   const status = doc.getElementById('form-status');
+  const announce = doc.getElementById('form-announce');
   const list = doc.getElementById('ideas-list');
   const parts = FIELDS.map(({ name, max }) => ({
     name,
@@ -460,10 +465,18 @@ export function initIdeaForm(doc, fetchImpl) {
     status.hidden = !message;
   }
 
+  // Places the new card by the pressed sort, scrolls it into view (smoothly
+  // unless the visitor asked for reduced motion) and says so. Focus stays put.
   function addIdea(idea) {
-    if (idea.id != null && [...list.children].some((li) => li.dataset.id === String(idea.id))) return;
-    insertInOrder(list, renderIdea(doc, idea));
-    refreshIdeaSection(doc);
+    let card = idea.id == null ? null : [...list.children].find((li) => li.dataset.id === String(idea.id));
+    if (!card) {
+      card = renderIdea(doc, idea);
+      insertInOrder(doc, list, card, votingFor(doc).sort);
+      refreshIdeaSection(doc);
+    }
+    const reduced = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+    card.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    announce.textContent = POSTED_MESSAGE;
   }
 
   // The page refuses whatever its counter shows as over the limit, even when
@@ -491,6 +504,7 @@ export function initIdeaForm(doc, fetchImpl) {
     event.preventDefault();
     if (button.disabled) return;
     setStatus('');
+    announce.textContent = '';
     const values = Object.fromEntries(parts.map((p) => [p.name, p.input.value]));
     const errors = validate(values);
     showErrors(errors);
