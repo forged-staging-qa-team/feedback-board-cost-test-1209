@@ -162,6 +162,7 @@ function createVoting(doc, fetchImpl) {
         const idea = byId.get(item.dataset.id);
         if (!idea || (stamps.get(item) ?? 0) > started) continue;
         applyIdea(item, idea);
+        stamps.set(item, started);
       }
       known = true;
     } else if (!signedIn()) {
@@ -247,7 +248,19 @@ function createVoting(doc, fetchImpl) {
     syncButton(item);
   }
 
-  return { refresh, adopt, epoch: () => epoch };
+  // Marks the moment a list request is sent, for applySnapshot.
+  const mark = () => ++clock;
+
+  // Applies a list answer requested at `started` to a card already on the
+  // page, unless a vote or refresh answered for that card after the request
+  // went out: that answer is newer than the snapshot.
+  function applySnapshot(item, idea, started) {
+    if ((stamps.get(item) ?? 0) > started) return;
+    applyIdea(item, idea);
+    stamps.set(item, started);
+  }
+
+  return { refresh, adopt, mark, applySnapshot, epoch: () => epoch };
 }
 
 // Newest first, ties by higher id first: the same order GET /api/ideas uses.
@@ -299,6 +312,7 @@ export function initIdeaList(doc, fetchImpl) {
   refreshIdeaSection(doc);
   return (async () => {
     const sentIn = voting.epoch();
+    const started = voting.mark();
     let ideas;
     try {
       const response = await fetchImpl('/api/ideas');
@@ -311,8 +325,10 @@ export function initIdeaList(doc, fetchImpl) {
     // The server's order stands. Ideas posted while loading are already on
     // the page: one the response includes is shown once, where the server
     // put it, and one it misses is placed by its date among the rest.
-    // A posted card the response includes is kept as it is, element and
-    // vote state: it is newer than this snapshot, and a vote on it may be out.
+    // A posted card the response includes keeps its element, so a vote out
+    // on it still updates the card on screen. The snapshot's total and
+    // pressed state apply to it (they were read after the post), unless a
+    // vote on that card answered after this request was sent.
     const posted = [...list.children];
     const postedById = new Map(posted.filter((item) => item.dataset.id).map((item) => [item.dataset.id, item]));
     const kept = new Set();
@@ -321,6 +337,7 @@ export function initIdeaList(doc, fetchImpl) {
       const existing = idea.id != null ? postedById.get(String(idea.id)) : undefined;
       if (existing && !kept.has(existing)) {
         kept.add(existing);
+        voting.applySnapshot(existing, idea, started);
         return existing;
       }
       const item = renderIdea(doc, idea);
@@ -330,7 +347,7 @@ export function initIdeaList(doc, fetchImpl) {
     for (const item of posted) {
       if (!kept.has(item)) insertInOrder(list, item);
     }
-    for (const item of fresh) voting.adopt(item);
+    for (const item of [...fresh, ...kept]) voting.adopt(item);
     finish('ready');
     // Someone signed in or out while the list was loading: its voted flags
     // may belong to the old session.
