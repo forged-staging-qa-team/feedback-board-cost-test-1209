@@ -3,8 +3,19 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13" },
-  "scripts": { "start": "node src/server.js", "test": "vitest run" },
-  "dependencies": { "express": "^4.21.2" },
-  "devDependencies": { "supertest": "^7.0.0", "vitest": "^2.1.8" }
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1",
+    "supertest": "^7.0.0",
+    "vitest": "^2.1.8"
+  }
 }
