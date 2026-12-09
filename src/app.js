@@ -109,15 +109,19 @@ const isUniqueViolation = (err) => /UNIQUE constraint failed/i.test(err?.message
 let dummyHash;
 const getDummyHash = () => (dummyHash ??= hashPassword('no such account'));
 
+const scheduleUnref = (fn, ms) => setTimeout(fn, ms).unref();
+
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
-// `attemptLimit` passes options to createAttemptLimiter (clock, cap, warn),
-// for tests. Each app keeps its own counts in memory.
+// `attemptLimit` passes options to createAttemptLimiter (clock, cap, warn,
+// schedule), for tests. Each app keeps its own counts in memory.
 // `siteSettings` replaces src/site-settings.js on the privacy page, for tests.
 export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const app = express();
   app.locals.db = db;
-  const limiter = createAttemptLimiter(attemptLimit);
+  // Idle addresses are forgotten 15 minutes after their last attempt by an
+  // unref'd timer, so it never keeps the process alive.
+  const limiter = createAttemptLimiter({ schedule: scheduleUnref, ...attemptLimit });
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
