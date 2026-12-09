@@ -651,12 +651,12 @@ describe('votes on cards', () => {
     expect(voteButton(1).getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('a 401 keeps the count and state, shows no failure message and opens sign-in with the message', async () => {
+  it('a 401 for a vote sent before sign-out is dropped whole: the card is usable and no form opens', async () => {
     const vote = deferred();
     await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: vote.call });
     voteButton(1).click();
     expect(voteButton(1).disabled).toBe(true);
-    // The session ended elsewhere: the bar signs out while the vote is out.
+    // The visitor signs out while the vote is out.
     $('sign-out-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
     await flush();
     expect($('account-signed-out').hidden).toBe(false);
@@ -667,9 +667,38 @@ describe('votes on cards', () => {
     expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
     expect(voteButton(1).disabled).toBe(false);
     expect(alertOf(1).textContent).toBe('');
-    expect($('account-form').hidden).toBe(false);
-    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect($('account-signed-out').hidden).toBe(false);
+    expect($('account-form').hidden).toBe(true);
+    expect($('account-message').textContent).toBe('');
     expect(listGets()).toHaveLength(SIGNED_IN_GETS);
+  });
+
+  it.each([
+    ['Create account', 'create-account-button', 'new-password'],
+    ['Sign in', 'sign-in-button', 'current-password'],
+  ])('a 401 for a vote sent before sign-out leaves a newer open %s form exactly as it is', async (title, opener, autocomplete) => {
+    const vote = deferred();
+    await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: vote.call });
+    voteButton(1).click();
+    $('sign-out-button').click();
+    await flush();
+    $(opener).click();
+    $('account-email-input').value = 'new@example.com';
+    $('account-password').value = 'password123';
+    $('account-password').focus();
+    expect($('account-form-title').textContent).toBe(title);
+    vote.answer(401, { error: 'Sign in to vote.' });
+    await flush();
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-form-title').textContent).toBe(title);
+    expect($('account-submit').textContent).toBe(title);
+    expect($('account-password').getAttribute('autocomplete')).toBe(autocomplete);
+    expect($('account-message').textContent).toBe('');
+    expect($('account-email-input').value).toBe('new@example.com');
+    expect($('account-password').value).toBe('password123');
+    expect(doc.activeElement).toBe($('account-password'));
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+    expect(voteButton(1).disabled).toBe(false);
   });
 
   it.each([
