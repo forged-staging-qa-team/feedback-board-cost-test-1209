@@ -6,7 +6,7 @@ import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { postedLabel } from '../public/format.js';
 import { TITLE_MAX, DESCRIPTION_MAX } from '../public/validate.js';
-import { initIdeaForm, initIdeaList } from '../public/app.js';
+import { initIdeaForm, initIdeaList, initAccountBar, openSignInForm } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 
@@ -40,8 +40,14 @@ describe('GET /', () => {
     expect(d.querySelector('label[for=description]').textContent).toBe('Description');
     expect(d.querySelector('textarea#description')).not.toBeNull();
     expect(d.getElementById('submit').textContent).toBe('Post idea');
-    expect(d.querySelectorAll('input, textarea')).toHaveLength(2);
-    expect(d.querySelector('input[type=email], input[type=password]')).toBeNull();
+    const ideaForm = d.getElementById('idea-form');
+    expect(ideaForm.querySelectorAll('input, textarea')).toHaveLength(2);
+    expect(ideaForm.querySelector('input[type=email], input[type=password]')).toBeNull();
+    expect(d.getElementById('account-form').closest('#idea-form')).toBeNull();
+    const bar = d.getElementById('account-bar');
+    expect(d.querySelector('h1').nextElementSibling).toBe(bar);
+    expect(bar.querySelector('#sign-in-button').textContent).toBe('Sign in');
+    expect(bar.querySelector('#create-account-button').textContent).toBe('Create account');
     for (const file of ['/app.js', '/styles.css', '/validate.js']) {
       expect((await request(createApp({ db: openDatabase(':memory:') })).get(file)).status).toBe(200);
     }
@@ -323,7 +329,7 @@ describe('idea list', () => {
     expect(visible('ideas-empty')).toBe(false);
     expect(visible('ideas-error')).toBe(false);
     expect(visible('ideas-loading')).toBe(false);
-    expect(doc.querySelector('button:not(#submit)')).toBeNull();
+    expect($('ideas-list').closest('section').querySelector('button')).toBeNull();
   });
 
   it('shows the date without a year for the current year', async () => {
@@ -469,5 +475,202 @@ describe('idea list', () => {
     expect(visible('ideas-error')).toBe(true);
     expect(visible('ideas-count')).toBe(false);
     expect(visible('ideas-empty')).toBe(false);
+  });
+});
+
+describe('account bar', () => {
+  const win = () => doc.defaultView;
+  const click = (id) => $(id).dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+  const submitAccount = async () => {
+    $('account-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const typeAccount = (email, password) => {
+    $('account-email-input').value = email;
+    $('account-password').value = password;
+  };
+  let bar;
+  async function start(routes = {}) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url) => {
+      const handler = routes[url];
+      if (handler) return handler();
+      if (url === '/api/me') return reply(200, { email: null })();
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    bar = initAccountBar(doc, fetchMock);
+    await bar.ready;
+  }
+  const visible = (id) => !$(id).hidden;
+
+  it('shows the signed-out buttons when /api/me has no email', async () => {
+    await start();
+    expect(fetchMock).toHaveBeenCalledWith('/api/me');
+    expect(visible('account-signed-out')).toBe(true);
+    expect(visible('account-signed-in')).toBe(false);
+    expect(visible('account-form')).toBe(false);
+  });
+
+  it('shows the email and Sign out when /api/me has an email, as text', async () => {
+    await start({ '/api/me': reply(200, { email: '<b>x</b>@a.co' }) });
+    expect(visible('account-signed-in')).toBe(true);
+    expect(visible('account-signed-out')).toBe(false);
+    expect($('account-email').textContent).toBe('<b>x</b>@a.co');
+    expect($('account-email').children).toHaveLength(0);
+    expect($('sign-out-button').textContent).toBe('Sign out');
+  });
+
+  it('falls back to signed out when /api/me fails', async () => {
+    await start({ '/api/me': () => Promise.reject(new Error('down')) });
+    expect(visible('account-signed-out')).toBe(true);
+  });
+
+  it('opens the sign-in form with labeled fields, autocomplete and the no-reset note', async () => {
+    await start();
+    click('sign-in-button');
+    expect(visible('account-form')).toBe(true);
+    expect(doc.querySelector('label[for=account-email-input]').textContent).toBe('Email');
+    expect(doc.querySelector('label[for=account-password]').textContent).toBe('Password');
+    expect($('account-email-input').getAttribute('autocomplete')).toBe('email');
+    expect($('account-password').getAttribute('autocomplete')).toBe('current-password');
+    expect($('account-submit').textContent).toBe('Sign in');
+    expect(doc.activeElement).toBe($('account-email-input'));
+    expect(visible('account-hint')).toBe(true);
+    expect($('account-hint').textContent).toBe("Forgot your password? There's no reset yet. Create a new account instead.");
+  });
+
+  it('opens Create account with new-password and no reset note', async () => {
+    await start();
+    click('create-account-button');
+    expect($('account-password').getAttribute('autocomplete')).toBe('new-password');
+    expect($('account-submit').textContent).toBe('Create account');
+    expect(visible('account-hint')).toBe(false);
+  });
+
+  it('shows client-side errors from the shared validation and sends nothing', async () => {
+    await start();
+    click('sign-in-button');
+    typeAccount('nope', 'short');
+    await submitAccount();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/signin', expect.anything());
+    expect($('account-email-error').textContent).toBe('Enter an email like name@example.com.');
+    expect($('account-password-error').textContent).toBe('Use at least 8 characters.');
+    expect($('account-email-input').getAttribute('aria-invalid')).toBe('true');
+    expect($('account-email-input').getAttribute('aria-describedby')).toBe('account-email-error');
+    expect($('account-email-input').value).toBe('nope');
+  });
+
+  it('creates an account, switches the bar, and signs out again without reload', async () => {
+    await start({
+      '/api/signup': reply(201, { email: 'a@b.co' }),
+      '/api/signout': () => Promise.resolve({ status: 204, json: () => Promise.reject(new Error('empty')) }),
+    });
+    click('create-account-button');
+    typeAccount('A@b.co', 'longenough1');
+    await submitAccount();
+    const [, init] = fetchMock.mock.calls.find(([u]) => u === '/api/signup');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ email: 'A@b.co', password: 'longenough1' });
+    expect(visible('account-signed-in')).toBe(true);
+    expect(visible('account-signed-out')).toBe(false);
+    expect(visible('account-form')).toBe(false);
+    expect($('account-email').textContent).toBe('a@b.co');
+    expect($('account-password').value).toBe('');
+    click('sign-out-button');
+    await flush();
+    expect(fetchMock).toHaveBeenCalledWith('/api/signout', expect.objectContaining({ method: 'POST' }));
+    expect(visible('account-signed-out')).toBe(true);
+    expect(visible('account-signed-in')).toBe(false);
+  });
+
+  it('keeps the bar signed in and says so when sign-out fails', async () => {
+    await start({ '/api/me': reply(200, { email: 'a@b.co' }), '/api/signout': reply(500, {}) });
+    click('sign-out-button');
+    await flush();
+    expect(visible('account-signed-in')).toBe(true);
+    expect($('account-bar-status').textContent).not.toBe('');
+  });
+
+  it.each([
+    ['400', 400, { errors: { email: 'Enter an email like name@example.com.', password: 'Use at least 8 characters.' } }, 'account-email-error', 'Enter an email like name@example.com.'],
+    ['409', 409, { errors: { email: 'An account with this email already exists. Sign in instead.' } }, 'account-email-error', 'An account with this email already exists. Sign in instead.'],
+    ['401', 401, { error: 'Wrong email or password.' }, 'account-form-status', 'Wrong email or password.'],
+    ['429', 429, { error: 'Too many attempts. Please wait a few minutes and try again.' }, 'account-form-status', 'Too many attempts. Please wait a few minutes and try again.'],
+  ])('shows the %s message inline and keeps the typed email', async (_n, status, body, id, text) => {
+    await start({ '/api/signin': reply(status, body) });
+    click('sign-in-button');
+    typeAccount('me@example.com', 'longenough1');
+    await submitAccount();
+    expect($(id).textContent).toBe(text);
+    expect($(id).hidden).toBe(false);
+    expect($('account-email-input').value).toBe('me@example.com');
+    expect(visible('account-form')).toBe(true);
+    expect(visible('account-signed-in')).toBe(false);
+    expect($('account-submit').disabled).toBe(false);
+  });
+
+  it('shows a generic message when the request fails outright', async () => {
+    await start({ '/api/signin': () => Promise.reject(new Error('offline')) });
+    click('sign-in-button');
+    typeAccount('me@example.com', 'longenough1');
+    await submitAccount();
+    expect($('account-form-status').textContent).not.toBe('');
+    expect($('account-email-input').value).toBe('me@example.com');
+  });
+
+  it('uses role=alert for form-level errors', async () => {
+    await start();
+    expect($('account-form-status').getAttribute('role')).toBe('alert');
+    expect($('account-bar-status').getAttribute('role')).toBe('alert');
+  });
+
+  it('leaves the idea draft untouched when opening, submitting and canceling', async () => {
+    await start({ '/api/signin': reply(401, { error: 'Wrong email or password.' }) });
+    type('title', 'My title');
+    type('description', 'My description');
+    const check = () => {
+      expect($('title').value).toBe('My title');
+      expect($('description').value).toBe('My description');
+      expect($('title-count').textContent).toBe(`8 / ${TITLE_MAX}`);
+    };
+    click('sign-in-button');
+    check();
+    typeAccount('me@example.com', 'longenough1');
+    await submitAccount();
+    check();
+    click('create-account-button');
+    check();
+    click('account-cancel');
+    check();
+    expect(visible('account-form')).toBe(false);
+    expect(doc.querySelector('#idea-form input[type=email], #idea-form input[type=password]')).toBeNull();
+  });
+
+  it('cancel closes the form and returns focus to the button', async () => {
+    await start();
+    click('sign-in-button');
+    typeAccount('me@example.com', 'x');
+    click('account-cancel');
+    expect(visible('account-form')).toBe(false);
+    expect(doc.activeElement).toBe($('sign-in-button'));
+  });
+
+  it('openSignInForm opens the sign-in form with a message', async () => {
+    await start();
+    openSignInForm(doc, 'Please sign in.');
+    expect(visible('account-form')).toBe(true);
+    expect($('account-message').textContent).toBe('Please sign in.');
+    expect($('account-submit').textContent).toBe('Sign in');
+  });
+
+  it('works end to end against the real routes', async () => {
+    const app = createApp({ db: openDatabase(':memory:') });
+    const agent = request.agent(app);
+    const res = await agent.post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1').send({ email: 'z@example.com', password: 'longenough1' });
+    expect(res.status).toBe(201);
+    expect((await agent.get('/api/me')).body).toEqual({ email: 'z@example.com' });
   });
 });
