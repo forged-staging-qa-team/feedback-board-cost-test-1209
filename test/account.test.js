@@ -363,6 +363,84 @@ describe('attempt limit', () => {
     expect(limiter.size()).toBe(1);
   });
 
+  it('keeps independent, lasting counts for new addresses once 10,000 addresses are tracked', () => {
+    const limiter = app.locals.attemptLimiter;
+    const attempt = (ip) => {
+      const res = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.code = c; return this; }, json() { return this; } };
+      limiter({ ip }, res, () => {});
+      return res;
+    };
+    const start = clock.t;
+    for (let i = 0; i < 10_000; i++) expect(attempt(`10.${i >> 8}.${i & 255}.1`).code).toBe(200);
+    expect(limiter.size()).toBe(10_000);
+
+    clock.t = start + 60_000;
+    for (let i = 0; i < 20; i++) expect(attempt('overflow-attacker').code, `attempt ${i + 1}`).toBe(200);
+    const blocked = attempt('overflow-attacker');
+    expect(blocked.code).toBe(429);
+    expect(Number(blocked.headers['Retry-After'])).toBeGreaterThan(0);
+    // Other new addresses each get their own 20, unaffected by the attacker or each other.
+    for (const ip of ['overflow-innocent', '2001:db8:ffff::1', '198.51.100.250']) {
+      for (let i = 0; i < 20; i++) expect(attempt(ip).code, `${ip} attempt ${i + 1}`).toBe(200);
+      expect(attempt(ip).code, ip).toBe(429);
+    }
+    // Tracked addresses keep their own counts too.
+    for (let i = 0; i < 19; i++) expect(attempt('10.0.0.1').code).toBe(200);
+    expect(attempt('10.0.0.1').code).toBe(429);
+
+    // The 10,000 tracked addresses age out and are swept, freeing room. The
+    // attacker's attempts are still inside its 15 minutes: no fresh count.
+    clock.t = start + ATTEMPT_WINDOW_MS;
+    expect(attempt('overflow-attacker').code).toBe(429);
+    expect(attempt('overflow-innocent').code).toBe(429);
+    clock.t = start + ATTEMPT_WINDOW_MS + 30_000;
+    expect(attempt('overflow-attacker').code).toBe(429);
+    // A brand new address now gets a tracked entry and its own 20.
+    for (let i = 0; i < 20; i++) expect(attempt('192.0.2.77').code).toBe(200);
+    expect(attempt('192.0.2.77').code).toBe(429);
+
+    // Once the attacker's attempts are a full window old (give or take a minute), it may try again.
+    clock.t = start + 60_000 + ATTEMPT_WINDOW_MS + 60_000;
+    expect(attempt('overflow-attacker').code).toBe(200);
+  });
+
+  it('counts malformed sign-up and sign-in bodies as attempts', async () => {
+    const ip = '203.0.113.9';
+    const gzipJunk = (path) => request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+      .set('X-Forwarded-For', ip).set('Content-Type', 'application/json').set('Content-Encoding', 'gzip')
+      .serialize((b) => b).send(Buffer.from('not gzip at all'));
+    for (let i = 0; i < 10; i++) expect((await signin('{', { ip })).status).toBe(400);
+    for (let i = 0; i < 5; i++) expect((await signup('{"email":', { ip })).status).toBe(400);
+    for (let i = 0; i < 4; i++) expect((await gzipJunk('/api/signin')).status).toBe(400);
+    expect((await signup('not json', { ip })).status).toBe(400);
+    // 20 malformed attempts: the 21st is refused whatever its body.
+    for (const res of [await signin('{', { ip }), await signup('[', { ip }), await gzipJunk('/api/signup'), await signin(ACCOUNT, { ip })]) {
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual({ error: TOO_MANY });
+      expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    }
+    // The size, type and origin checks still answer first and are not attempts.
+    expect((await signin({ ...ACCOUNT, pad: 'x'.repeat(11 * 1024) }, { ip })).status).toBe(413);
+    expect((await request(app).post('/api/signin').set('Host', HOST).set('Origin', ORIGIN).set('X-Forwarded-For', ip)
+      .set('Content-Type', 'text/plain').send('{}')).status).toBe(415);
+    // Another address is not affected, and well-formed attempts still work.
+    const other = '198.51.100.9';
+    expect((await signin('{', { ip: other })).status).toBe(400);
+    expect((await signup(ACCOUNT, { ip: other })).status).toBe(201);
+  });
+
+  it('does not count requests refused for size, type or origin', async () => {
+    const ip = '203.0.113.10';
+    for (let i = 0; i < 25; i++) {
+      expect((await signin({ ...ACCOUNT, pad: 'x'.repeat(11 * 1024) }, { ip })).status).toBe(413);
+      expect((await request(app).post('/api/signup').set('Host', HOST).set('Origin', ORIGIN).set('X-Forwarded-For', ip)
+        .set('Content-Type', 'text/plain').send('{}')).status).toBe(415);
+      expect((await request(app).post('/api/signup').set('Host', HOST).set('Origin', 'https://evil.example').set('X-Forwarded-For', ip)
+        .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT))).status).toBe(403);
+    }
+    expect((await signup(ACCOUNT, { ip })).status).toBe(201);
+  });
+
   it('prunes expired entries so memory does not grow', async () => {
     for (let i = 0; i < 5; i++) await signin({}, { ip: `192.0.2.${i}` });
     expect(app.locals.attemptLimiter.size()).toBe(5);
