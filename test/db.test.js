@@ -136,6 +136,54 @@ describe('users and sessions', () => {
   });
 });
 
+describe('votes', () => {
+  const seed = (db) => {
+    for (const id of [1, 2]) db.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?,?,'h','n')").run(id, `u${id}@b.co`);
+    for (const id of [1, 2]) db.prepare("INSERT INTO ideas (id, title, description, created_at) VALUES (?,'t','d','n')").run(id);
+  };
+  const vote = (db, u, i) => db.prepare("INSERT INTO votes (user_id, idea_id, created_at) VALUES (?,?,'n')").run(u, i);
+  it('allows one vote per user per idea', () => {
+    const db = openDatabase(':memory:');
+    seed(db);
+    vote(db, 1, 1);
+    expect(() => vote(db, 1, 1)).toThrow(/UNIQUE|PRIMARY/);
+    vote(db, 1, 2);
+    vote(db, 2, 1);
+    expect(db.prepare('SELECT COUNT(*) c FROM votes').get().c).toBe(3);
+  });
+  it('refuses unknown users or ideas and cascades', () => {
+    const db = openDatabase(':memory:');
+    seed(db);
+    expect(() => vote(db, 99, 1)).toThrow();
+    expect(() => vote(db, 1, 99)).toThrow();
+    vote(db, 1, 1);
+    vote(db, 2, 1);
+    db.prepare('DELETE FROM users WHERE id = 1').run();
+    expect(db.prepare('SELECT user_id FROM votes').all().map((r) => r.user_id)).toEqual([2]);
+    db.prepare('DELETE FROM ideas WHERE id = 1').run();
+    expect(db.prepare('SELECT COUNT(*) c FROM votes').get().c).toBe(0);
+  });
+  it('has an idea_id index', () => {
+    const db = openDatabase(':memory:');
+    expect(db.prepare('PRAGMA index_list(votes)').all().some((i) => i.name === 'votes_idea_id')).toBe(true);
+  });
+  it('adds votes to an existing file, keeps rows, reopens', () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'v.db');
+    const first = openDatabase(f);
+    seed(first);
+    first.exec("DROP TABLE votes; INSERT INTO sessions VALUES ('x',1,'n','e')");
+    first.close();
+    for (let k = 0; k < 2; k++) {
+      const db = openDatabase(f);
+      expect(db.prepare('SELECT COUNT(*) c FROM votes').get().c).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) c FROM users').get().c).toBe(2);
+      expect(db.prepare('SELECT COUNT(*) c FROM ideas').get().c).toBe(2);
+      expect(db.prepare('SELECT COUNT(*) c FROM sessions').get().c).toBe(1);
+      db.close();
+    }
+  });
+});
+
 describe('app', () => {
   it('serves public/', async () => {
     const res = await request(createApp({ db: openDatabase(':memory:') })).get('/');
