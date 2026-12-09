@@ -16,6 +16,7 @@ import {
   sessionCookie,
   verifyPassword,
 } from './auth.js';
+import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -108,9 +109,12 @@ const getDummyHash = () => (dummyHash ??= hashPassword('no such account'));
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
-export function createApp({ db } = {}) {
+// `attemptLimit` passes options to createAttemptLimiter (clock, cap, warn),
+// for tests. Each app keeps its own counts in memory.
+export function createApp({ db, attemptLimit } = {}) {
   const app = express();
   app.locals.db = db;
+  const limiter = createAttemptLimiter(attemptLimit);
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
@@ -136,17 +140,33 @@ export function createApp({ db } = {}) {
     res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
   });
 
-  // Account routes. The body is measured first, so an oversized body gets 413
-  // whatever its origin or content type. Then the origin check (403) and the
-  // JSON check (415) run before the body is decoded, so a cross-origin request
-  // is refused with 403 whatever its charset, encoding or JSON syntax.
+  // Sign-up and sign-in share one attempt count per client address (req.ip;
+  // Express's trust proxy stays off). Every request that passes the origin
+  // check counts, whatever its body, and the check runs before the body is
+  // read, so a client over the limit gets 429 even for an oversized body.
+  const limitAttempts = (req, res, next) => {
+    const result = limiter.hit(addressKey(req.ip));
+    if (result.allowed) return next();
+    res
+      .status(429)
+      .set('Retry-After', String(result.retryAfter))
+      .json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+  };
+
+  // Account routes. Sign-up and sign-in check the origin (403) first, then
+  // the attempt limit (429), then measure the body (413 whatever its content
+  // type), then check it is JSON (415) before decoding it. Sign-out measures
+  // the body before the origin check and is never limited. Either way a
+  // cross-origin request is refused with 403 whatever its charset, encoding
+  // or JSON syntax.
   const accountPost = [measureBody, requireSameOrigin, requireJson, decodeJson];
+  const limitedAccountPost = [requireSameOrigin, limitAttempts, measureBody, requireJson, decodeJson];
   const startSession = (res, status, userId, email) => {
     const { token } = createSession(db, userId);
     res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email });
   };
 
-  app.post('/api/signup', accountPost, async (req, res, next) => {
+  app.post('/api/signup', limitedAccountPost, async (req, res, next) => {
     try {
       const { email, password, errors } = validateAccount(req.body);
       if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
@@ -166,7 +186,7 @@ export function createApp({ db } = {}) {
     }
   });
 
-  app.post('/api/signin', accountPost, async (req, res, next) => {
+  app.post('/api/signin', limitedAccountPost, async (req, res, next) => {
     try {
       const { email, password, errors } = validateAccount(req.body);
       if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
