@@ -3,6 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
+import { validateAccount } from '../public/account-validate.js';
+import {
+  attachUser,
+  clearSessionCookie,
+  createSession,
+  deleteSession,
+  hashPassword,
+  readSessionCookie,
+  sameOriginGuard,
+  sessionCookie,
+  verifyPassword,
+} from './auth.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -78,6 +90,13 @@ function decodeBody(req, raw, limit) {
   }
 }
 
+const isUniqueViolation = (err) => /UNIQUE constraint failed/i.test(err?.message ?? '');
+
+// Checked against when the email is unknown, so an unknown email costs the
+// same hashing time as a wrong password.
+let dummyHash;
+const getDummyHash = () => (dummyHash ??= hashPassword('no such account'));
+
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 export function createApp({ db } = {}) {
@@ -87,6 +106,12 @@ export function createApp({ db } = {}) {
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
   const listIdeas = db?.prepare('SELECT id, title, description, created_at FROM ideas ORDER BY created_at DESC, id DESC');
+
+  const findUser = db?.prepare('SELECT id, email, password_hash FROM users WHERE email_fold(email) = email_fold(?)');
+  const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
+
+  // Later features read the signed-in user ({ id, email } or null) from req.user.
+  if (db) app.use('/api', attachUser(db));
 
   // The 10 kb cap applies to the bytes as they arrive, whatever the
   // Content-Type, charset or Content-Encoding: the body is measured before
@@ -98,6 +123,60 @@ export function createApp({ db } = {}) {
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
     res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
+  });
+
+  // Account routes. The body is measured before the origin and type checks so
+  // an oversized body gets 413 whatever its content type.
+  const accountPost = [readBody, sameOriginGuard];
+  const startSession = (res, status, userId, email) => {
+    const { token } = createSession(db, userId);
+    res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email });
+  };
+
+  app.post('/api/signup', accountPost, async (req, res, next) => {
+    try {
+      const { email, password, errors } = validateAccount(req.body);
+      if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
+      const passwordHash = await hashPassword(password);
+      let userId;
+      try {
+        userId = Number(insertUser.run(email, passwordHash, new Date().toISOString()).lastInsertRowid);
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          return res.status(409).json({ errors: { email: 'An account with this email already exists. Sign in instead.' } });
+        }
+        throw err;
+      }
+      startSession(res, 201, userId, email);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/signin', accountPost, async (req, res, next) => {
+    try {
+      const { email, password, errors } = validateAccount(req.body);
+      if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
+      const user = findUser.get(email);
+      const ok = await verifyPassword(password, user ? user.password_hash : await getDummyHash());
+      if (!user || !ok) return res.status(401).json({ error: 'Wrong email or password.' });
+      startSession(res, 200, user.id, user.email);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/signout', accountPost, (req, res, next) => {
+    try {
+      deleteSession(db, readSessionCookie(req.headers.cookie));
+      res.status(204).set('Set-Cookie', clearSessionCookie()).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/me', (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ email: req.user?.email ?? null });
   });
 
   app.get('/api/ideas', (req, res, next) => {
@@ -120,9 +199,9 @@ export function createApp({ db } = {}) {
 
   // JSON errors only, never an HTML stack trace.
   app.use((err, req, res, next) => {
-    if (err.status === 413 || err.type === 'entity.too.large') return res.status(413).json({ error: 'That post is too large.' });
+    if (err.status === 413 || err.type === 'entity.too.large') return res.status(413).json({ error: 'That request is too large.' });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request body is not valid JSON.' });
-    if (err.status === 415) return res.status(415).json({ error: 'Send the idea as UTF-8 JSON.' });
+    if (err.status === 415) return res.status(415).json({ error: 'Send the request as UTF-8 JSON.' });
     if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'The request could not be read.' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong.' });
