@@ -30,6 +30,7 @@ function renderIdea(doc, idea) {
   description.textContent = idea.description;
   item.append(title, description);
   if (idea.id != null) item.dataset.id = String(idea.id);
+  if (typeof idea.created_at === 'string') item.dataset.createdAt = idea.created_at;
   const label = postedLabel(idea.created_at);
   if (label) {
     const time = doc.createElement('time');
@@ -39,6 +40,31 @@ function renderIdea(doc, idea) {
     item.append(time);
   }
   return item;
+}
+
+// Newest first, ties by higher id first: the same order GET /api/ideas uses.
+function sortKey(item) {
+  const time = Date.parse(item.dataset.createdAt ?? '');
+  const id = Number(item.dataset.id);
+  return { time, id: Number.isFinite(id) ? id : -Infinity };
+}
+
+function isNewer(a, b) {
+  if (a.time !== b.time) return a.time > b.time;
+  return a.id > b.id;
+}
+
+// Places an item before the first item it is newer than, so the list stays
+// newest first whichever order posts and the list response arrive in. An
+// item without a readable date goes to the top, as a fresh post would.
+function insertInOrder(list, item) {
+  const key = sortKey(item);
+  if (Number.isNaN(key.time)) return list.prepend(item);
+  const next = [...list.children].find((other) => {
+    const otherKey = sortKey(other);
+    return !Number.isNaN(otherKey.time) && isNewer(key, otherKey);
+  });
+  list.insertBefore(item, next ?? null);
 }
 
 function refreshIdeaSection(doc) {
@@ -72,11 +98,15 @@ export function initIdeaList(doc, fetchImpl) {
     } catch {
       return finish('failed');
     }
-    // Ideas posted while loading are already on the page, at the top.
-    const known = new Set([...list.children].map((li) => li.dataset.id).filter(Boolean));
-    for (const idea of ideas) {
-      if (idea.id != null && known.has(String(idea.id))) continue;
-      list.append(renderIdea(doc, idea));
+    // The server's order stands. Ideas posted while loading are already on
+    // the page: one the response includes is shown once, where the server
+    // put it, and one it misses is placed by its date among the rest.
+    const posted = [...list.children];
+    list.replaceChildren(...ideas.map((idea) => renderIdea(doc, idea)));
+    const returned = new Set(ideas.filter((i) => i.id != null).map((i) => String(i.id)));
+    for (const item of posted) {
+      if (item.dataset.id && returned.has(item.dataset.id)) continue;
+      insertInOrder(list, item);
     }
     finish('ready');
   })();
@@ -133,7 +163,7 @@ export function initIdeaForm(doc, fetchImpl) {
 
   function addIdea(idea) {
     if (idea.id != null && [...list.children].some((li) => li.dataset.id === String(idea.id))) return;
-    list.prepend(renderIdea(doc, idea));
+    insertInOrder(list, renderIdea(doc, idea));
     refreshIdeaSection(doc);
   }
 
