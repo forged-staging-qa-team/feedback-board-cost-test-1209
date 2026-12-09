@@ -7,8 +7,8 @@ export const PASSWORD_MAX = 128;
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 
-// Returns { email, errors }: email trimmed and lowercased, password never
-// altered. errors holds a plain message for each failing field only.
+// Returns { email, password, errors }: email trimmed and lowercased, password
+// returned exactly as typed (non-strings become ''). errors holds a plain message for each failing field only.
 export function validateAccount(input) {
   const source = input !== null && typeof input === 'object' ? input : {};
   const email = typeof source.email === 'string' ? source.email.trim().toLowerCase() : '';
@@ -20,5 +20,5 @@ export function validateAccount(input) {
   if (password === '') errors.password = 'Add a password.';
   else if (countChars(password) < PASSWORD_MIN) errors.password = `Use at least ${PASSWORD_MIN} characters.`;
   else if (countChars(password) > PASSWORD_MAX) errors.password = `Keep the password to ${PASSWORD_MAX} characters or fewer.`;
-  return { email, errors };
+  return { email, password, errors };
 }
