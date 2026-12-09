@@ -127,12 +127,15 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
 
   // Vote totals and the requester's own flag come from the one query. With a
   // null user id (signed out) the EXISTS never matches, so voted is 0.
-  const listIdeas = db?.prepare(
-    `SELECT id, title, description, created_at,
+  const listSelect = `SELECT id, title, description, created_at,
             (SELECT COUNT(*) FROM votes WHERE votes.idea_id = ideas.id) AS votes,
             EXISTS (SELECT 1 FROM votes WHERE votes.idea_id = ideas.id AND votes.user_id = ?) AS voted
-       FROM ideas ORDER BY created_at DESC, id DESC`,
-  );
+       FROM ideas ORDER BY `;
+  // Two fixed statements; the sort parameter only picks between them.
+  const listIdeasBy = {
+    votes: db?.prepare(`${listSelect}votes DESC, created_at DESC, id DESC`),
+    new: db?.prepare(`${listSelect}created_at DESC, id DESC`),
+  };
   const findIdea = db?.prepare('SELECT id FROM ideas WHERE id = ?');
   const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
   const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
@@ -243,7 +246,11 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
 
   app.get('/api/ideas', (req, res, next) => {
     try {
-      const rows = listIdeas.all(req.user?.id ?? null).map((row) => ({ ...row, votes: Number(row.votes), voted: row.voted === 1 }));
+      const sort = Object.hasOwn(req.query, 'sort') ? req.query.sort : 'votes';
+      if (sort !== 'votes' && sort !== 'new') {
+        return res.status(400).json({ error: 'sort must be "votes" or "new".' });
+      }
+      const rows = listIdeasBy[sort].all(req.user?.id ?? null).map((row) => ({ ...row, votes: Number(row.votes), voted: row.voted === 1 }));
       // The body depends on who is asking.
       res.set('Cache-Control', 'no-store').json(rows);
     } catch (err) {
