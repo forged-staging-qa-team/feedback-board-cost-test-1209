@@ -51,6 +51,36 @@ describe('users and sessions', () => {
     ins.run('a@b.co');
     expect(() => ins.run('A@B.co')).toThrow();
   });
+  it.each([
+    ['é@example.com', 'É@example.com'],
+    ['ÉMILE@EXAMPLE.COM', 'émile@example.com'],
+    ['jürgen@example.de', 'JÜRGEN@example.de'],
+    ['σοφία@example.gr', 'ΣΟΦΊΑ@example.gr'],
+    ['иван@example.ru', 'ИВАН@example.ru'],
+    ['straße@example.de', 'STRASSE@example.de'],
+    ['e\u0301@example.com', 'É@example.com'],
+  ])('refuses non-ASCII emails differing only by case: %s vs %s', (a, b) => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')");
+    ins.run(a);
+    expect(() => ins.run(b)).toThrow(/UNIQUE/);
+    expect(db.prepare('SELECT COUNT(*) c FROM users').get().c).toBe(1);
+  });
+  it('accepts distinct non-ASCII emails and keeps the email as typed', () => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')");
+    for (const e of ['é@example.com', 'e@example.com', 'è@example.com', 'Ünal@example.com', 'unal@example.com']) ins.run(e);
+    expect(db.prepare('SELECT email FROM users ORDER BY id').all().map((r) => r.email))
+      .toEqual(['é@example.com', 'e@example.com', 'è@example.com', 'Ünal@example.com', 'unal@example.com']);
+  });
+  it('keeps refusing case-only duplicates after reopening a file', () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'u.db');
+    const first = openDatabase(f);
+    first.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('é@example.com', 'h', 'now')").run();
+    first.close();
+    const db = openDatabase(f);
+    expect(() => db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('É@EXAMPLE.COM', 'h', 'now')").run()).toThrow(/UNIQUE/);
+  });
   it('enforces foreign keys and cascades', () => {
     const db = openDatabase(':memory:');
     expect(db.prepare('PRAGMA foreign_keys').get().foreign_keys).toBe(1);
