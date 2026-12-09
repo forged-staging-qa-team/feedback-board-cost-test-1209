@@ -125,3 +125,6 @@ button.secondary:disabled { color: var(--accent-text); }
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
+
+.sort-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); }
+.sort-switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }

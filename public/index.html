@@ -65,6 +65,10 @@
 
     <section aria-labelledby="list-heading">
       <h2 id="list-heading">All ideas</h2>
+      <div id="sort-switch" class="sort-switch" role="group" aria-label="Sort ideas">
+        <button type="button" class="secondary sort-option" data-sort="votes" aria-pressed="true">Most votes</button>
+        <button type="button" class="secondary sort-option" data-sort="new" aria-pressed="false">Newest</button>
+      </div>
       <p id="ideas-count" class="count" hidden></p>
       <p id="ideas-loading" class="muted" role="status">Loading ideas…</p>
       <p id="ideas-error" class="error" role="alert" hidden></p>
