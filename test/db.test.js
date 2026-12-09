@@ -32,6 +32,37 @@ describe('db', () => {
   });
 });
 
+describe('users and sessions', () => {
+  it('adds tables to an existing db, keeping ideas, and reopens', () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'old.db');
+    const old = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(f);
+    old.exec("CREATE TABLE ideas (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL); INSERT INTO ideas VALUES (1,'t','d','2024-01-01')");
+    old.close();
+    openDatabase(f).close();
+    const db = openDatabase(f);
+    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01' }]);
+    const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
+    expect(names).toEqual(expect.arrayContaining(['users', 'sessions']));
+    expect(db.prepare('PRAGMA index_info(sessions_expires_at)').all().map((c) => c.name)).toEqual(['expires_at']);
+  });
+  it('refuses emails differing only by case', () => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')");
+    ins.run('a@b.co');
+    expect(() => ins.run('A@B.co')).toThrow();
+  });
+  it('enforces foreign keys and cascades', () => {
+    const db = openDatabase(':memory:');
+    expect(db.prepare('PRAGMA foreign_keys').get().foreign_keys).toBe(1);
+    const s = db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('x', ?, 'n', 'e')");
+    expect(() => s.run(999)).toThrow();
+    db.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (1,'a@b.co','h','n')").run();
+    s.run(1);
+    db.prepare('DELETE FROM users WHERE id = 1').run();
+    expect(db.prepare('SELECT COUNT(*) c FROM sessions').get().c).toBe(0);
+  });
+});
+
 describe('app', () => {
   it('serves public/', async () => {
     const res = await request(createApp({ db: openDatabase(':memory:') })).get('/');
