@@ -12,8 +12,15 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 ## Settings
 - `DATABASE_PATH`: SQLite file path (default `data/ideas.db`; parent folder is created).
 - `PORT`: listen port (default `3000`).
-- `COOKIE_SECURE`: `true` or `false` to force the sign-in cookie's `Secure` flag on or off (default: on when `NODE_ENV=production`).
+- `COOKIE_SECURE`: `true` or `false` to force the sign-in cookie's `Secure` flag on or off (default: on when `NODE_ENV=production`, so a production deploy sends the cookie only over https; set `COOKIE_SECURE=false` to allow it over plain http, for example when testing locally).
+- `NODE_ENV`: set to `production` on a live host. It turns the cookie's `Secure` flag on unless `COOKIE_SECURE` says otherwise (default: unset, flag off).
 - `TRUST_PROXY`: set to `true` when a proxy in front of the app handles https, so sign-up and sign-in compare the page's address with the proxy's `X-Forwarded-Proto`. Without it, a host that handles https in front of the app refuses sign-up and sign-in (default: off).
+
+## Accounts
+The page has an account bar under the "Ideas" heading. Visitors can create an account or sign in with an email and password to be recognized for later features; posting ideas stays anonymous and needs no account.
+- Sessions last 30 days, then the person signs in again. Signing out ends the session at once.
+- There is no password reset. Someone who forgets their password creates a new account; the sign-in form says so.
+- Repeated attempts are limited (see below).
 
 ## Sign-up and sign-in attempt limit
 Each client address gets at most 20 sign-up or sign-in attempts in any 15 minutes (shared between the two); more get a 429 with a `Retry-After` header. IPv6 addresses count by their /64 block. Counts live in the app's memory only, so they reset when the app restarts, and at most 10,000 addresses are tracked at once (when all are active, new addresses are not limited and a warning is logged). The address is the connection's own address: behind a proxy every visitor shares the proxy's address, and so its limit.
