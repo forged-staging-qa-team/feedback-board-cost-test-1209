@@ -1,4 +1,5 @@
 import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
+import { validateAccount } from './account-validate.js';
 import { postedLabel, countLabel } from './format.js';
 
 const FIELDS = [
@@ -244,8 +245,223 @@ export function initIdeaForm(doc, fetchImpl) {
   });
 }
 
+const ACCOUNT_GENERIC_ERROR = "Couldn't reach the server. Please try again.";
+const SIGN_OUT_ERROR = "Couldn't sign you out. Please try again.";
+const ACCOUNT_MODES = {
+  signin: { title: 'Sign in', endpoint: '/api/signin', autocomplete: 'current-password' },
+  signup: { title: 'Create account', endpoint: '/api/signup', autocomplete: 'new-password' },
+};
+const accountBars = new WeakMap();
+
+// Opens the sign-in form on a page whose account bar is set up, optionally
+// with a message above the fields (the voting feature uses this).
+export function openSignInForm(doc, message) {
+  accountBars.get(doc)?.openSignIn(message);
+}
+
+// The bar under the heading: signed-out buttons, an inline sign-in / sign-up
+// form, and the signed-in email with Sign out. It never reads or changes the
+// idea form. Returns { ready, openSignIn, openCreateAccount, cancel }.
+export function initAccountBar(doc, fetchImpl) {
+  const el = (id) => doc.getElementById(id);
+  const signedOut = el('account-signed-out');
+  const signedIn = el('account-signed-in');
+  const emailText = el('account-email');
+  const barStatus = el('account-bar-status');
+  const form = el('account-form');
+  const formTitle = el('account-form-title');
+  const message = el('account-message');
+  const hint = el('account-hint');
+  const submitButton = el('account-submit');
+  const formStatus = el('account-form-status');
+  const signInButton = el('sign-in-button');
+  const createButton = el('create-account-button');
+  const signOutButton = el('sign-out-button');
+  const fields = ['email', 'password'].map((name) => ({
+    name,
+    input: el(name === 'email' ? 'account-email-input' : 'account-password'),
+    error: el(`account-${name}-error`),
+  }));
+  const [emailField, passwordField] = fields;
+  let mode = 'signin';
+  let opener = null;
+
+  function show(node, text) {
+    node.textContent = text ?? '';
+    node.hidden = !text;
+  }
+
+  function setFieldError(field, text) {
+    show(field.error, text);
+    if (text) {
+      field.input.setAttribute('aria-invalid', 'true');
+      field.input.setAttribute('aria-describedby', field.error.id);
+    } else {
+      field.input.removeAttribute('aria-invalid');
+      field.input.removeAttribute('aria-describedby');
+    }
+  }
+
+  function clearErrors() {
+    for (const field of fields) setFieldError(field, undefined);
+    show(formStatus, '');
+  }
+
+  function setUser(email) {
+    const known = typeof email === 'string' && email !== '';
+    emailText.textContent = known ? email : '';
+    signedIn.hidden = !known;
+    signedOut.hidden = known;
+    show(barStatus, '');
+  }
+
+  function closeForm() {
+    form.hidden = true;
+    clearErrors();
+    show(message, '');
+    emailField.input.value = '';
+    passwordField.input.value = '';
+  }
+
+  function open(nextMode, text, trigger) {
+    if (!signedIn.hidden) return;
+    const config = ACCOUNT_MODES[nextMode];
+    mode = nextMode;
+    opener = trigger;
+    formTitle.textContent = config.title;
+    submitButton.textContent = config.title;
+    passwordField.input.setAttribute('autocomplete', config.autocomplete);
+    hint.hidden = nextMode !== 'signin';
+    show(message, text);
+    clearErrors();
+    show(barStatus, '');
+    form.hidden = false;
+    emailField.input.focus();
+  }
+
+  function cancel() {
+    const hadFocus = form.contains(doc.activeElement);
+    closeForm();
+    if (hadFocus) (opener && !opener.hidden ? opener : signInButton).focus();
+  }
+
+  signInButton.addEventListener('click', () => open('signin', '', signInButton));
+  createButton.addEventListener('click', () => open('signup', '', createButton));
+  el('account-cancel').addEventListener('click', cancel);
+  for (const field of fields) {
+    field.input.addEventListener('input', () => setFieldError(field, undefined));
+  }
+
+  // The typed email stays after any failure; the password is cleared once the
+  // server has refused it.
+  function fail(errors, text) {
+    passwordField.input.value = '';
+    for (const field of fields) setFieldError(field, errors[field.name]);
+    show(formStatus, text);
+    const first = fields.find((f) => errors[f.name]);
+    (first ?? passwordField).input.focus();
+  }
+
+  async function readBody(response) {
+    const body = await response.json().catch(() => null);
+    return body && typeof body === 'object' ? body : {};
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submitButton.disabled) return;
+    clearErrors();
+    const typed = { email: emailField.input.value, password: passwordField.input.value };
+    const { errors } = validateAccount(typed);
+    if (Object.keys(errors).length > 0) {
+      for (const field of fields) setFieldError(field, errors[field.name]);
+      fields.find((f) => errors[f.name]).input.focus();
+      return;
+    }
+    const label = submitButton.textContent;
+    submitButton.disabled = true;
+    submitButton.textContent = mode === 'signin' ? 'Signing in…' : 'Creating account…';
+    try {
+      const response = await fetchImpl(ACCOUNT_MODES[mode].endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(typed),
+      });
+      const body = await readBody(response);
+      if (response.status === 200 || response.status === 201) {
+        if (typeof body.email !== 'string' || body.email === '') throw new Error('bad body');
+        closeForm();
+        setUser(body.email);
+        signOutButton.focus();
+        return;
+      }
+      const serverErrors = {};
+      if (body.errors && typeof body.errors === 'object') {
+        for (const field of fields) {
+          if (typeof body.errors[field.name] === 'string' && body.errors[field.name]) {
+            serverErrors[field.name] = body.errors[field.name];
+          }
+        }
+      }
+      const text = typeof body.error === 'string' && body.error ? body.error : undefined;
+      if (response.status === 400 && Object.keys(serverErrors).length > 0) fail(serverErrors);
+      else if (response.status === 409 && serverErrors.email) fail(serverErrors);
+      else if ([401, 429].includes(response.status) && text) fail({}, text);
+      else fail(serverErrors, text ?? ACCOUNT_GENERIC_ERROR);
+    } catch {
+      fail({}, ACCOUNT_GENERIC_ERROR);
+    } finally {
+      submitButton.disabled = false;
+      submitButton.textContent = label;
+    }
+  });
+
+  signOutButton.addEventListener('click', async () => {
+    if (signOutButton.disabled) return;
+    signOutButton.disabled = true;
+    show(barStatus, '');
+    try {
+      const response = await fetchImpl('/api/signout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (response.status !== 204 && response.status !== 200) throw new Error('bad status');
+      setUser(null);
+      signInButton.focus();
+    } catch {
+      show(barStatus, SIGN_OUT_ERROR);
+    } finally {
+      signOutButton.disabled = false;
+    }
+  });
+
+  const controller = {
+    openSignIn: (text) => open('signin', text, signInButton),
+    openCreateAccount: (text) => open('signup', text, createButton),
+    cancel,
+    ready: null,
+  };
+  accountBars.set(doc, controller);
+  controller.ready = (async () => {
+    let email = null;
+    try {
+      const response = await fetchImpl('/api/me');
+      if (response.status === 200) {
+        const body = await response.json();
+        if (body && typeof body.email === 'string') email = body.email;
+      }
+    } catch {
+      // Treated as signed out: the buttons still work.
+    }
+    setUser(email);
+  })();
+  return controller;
+}
+
 if (typeof document !== 'undefined' && document.getElementById('idea-form')) {
   const fetchImpl = (...args) => fetch(...args);
   initIdeaForm(document, fetchImpl);
   initIdeaList(document, fetchImpl);
+  if (document.getElementById('account-bar')) initAccountBar(document, fetchImpl);
 }

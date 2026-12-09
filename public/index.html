@@ -10,6 +10,38 @@
   <main>
     <h1>Ideas</h1>
 
+    <section id="account-bar" class="account-bar" aria-label="Account">
+      <div id="account-signed-out" class="account-row" hidden>
+        <button id="sign-in-button" type="button">Sign in</button>
+        <button id="create-account-button" type="button">Create account</button>
+      </div>
+      <div id="account-signed-in" class="account-row" hidden>
+        <span class="account-email">Signed in as <strong id="account-email"></strong></span>
+        <button id="sign-out-button" type="button">Sign out</button>
+      </div>
+      <p id="account-bar-status" class="error" role="alert" hidden></p>
+      <form id="account-form" class="account-form" aria-labelledby="account-form-title" novalidate hidden>
+        <p id="account-form-title" class="form-title"></p>
+        <p id="account-message" class="muted" role="status" hidden></p>
+        <div class="field">
+          <label for="account-email-input">Email</label>
+          <input id="account-email-input" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false">
+          <p id="account-email-error" class="error" hidden></p>
+        </div>
+        <div class="field">
+          <label for="account-password">Password</label>
+          <input id="account-password" name="password" type="password" autocomplete="current-password">
+          <p id="account-password-error" class="error" hidden></p>
+        </div>
+        <p id="account-hint" class="muted" hidden>Forgot your password? There's no reset yet. Create a new account instead.</p>
+        <div class="account-actions">
+          <button id="account-submit" type="submit">Sign in</button>
+          <button id="account-cancel" type="button" class="secondary">Cancel</button>
+        </div>
+        <p id="account-form-status" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
     <section aria-labelledby="share-heading">
       <h2 id="share-heading">Share an idea</h2>
       <form id="idea-form" novalidate>
