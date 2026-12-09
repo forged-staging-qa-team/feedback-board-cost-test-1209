@@ -57,17 +57,18 @@ export function addressKey(ip) {
 // A sliding-window limiter: no key gets more than `limit` attempts through in
 // any `windowMs` span. Each tracked key keeps at most `limit` timestamps.
 //
-// Memory rule: at most `maxAddresses` keys are tracked. A key whose attempts
-// have all left the window is dropped when it is next seen, and when the
-// table is full and a new key arrives. If the table is still full of active
+// Memory rule: at most `maxAddresses` keys are tracked, and a key whose
+// attempts have all left the window is dropped (see the retention rule). If the table is still full of active
 // keys, the new key's attempt is allowed without being tracked (nobody is
 // refused or evicted), and one warning is logged per window while that lasts.
 //
-// Retention rule: a key is forgotten `windowMs` after its last recorded
-// attempt, even if it is never seen again. `schedule(fn, ms)` runs fn once
-// after ms (createApp passes an unref'd timer); one call is pending at a time,
-// for the key at the front of the table, which expires first. Reading `size`
-// or `count` also drops expired keys, so no expired key is ever reported.
+// Retention rule: every recorded attempt is forgotten `windowMs` after it
+// was made, even while its address keeps trying, and an address is forgotten
+// with its last attempt, even if it is never seen again. `schedule(fn, ms)`
+// runs fn once after ms (createApp passes an unref'd timer); one call is
+// pending at a time, for the oldest recorded attempt, which expires first.
+// Every hit and every read of `size` or `count` also drops expired attempts
+// first, so no expired attempt is ever counted or reported.
 export function createAttemptLimiter({
   limit = ATTEMPT_LIMIT,
   windowMs = ATTEMPT_WINDOW_MS,
@@ -77,41 +78,68 @@ export function createAttemptLimiter({
   schedule = null,
 } = {}) {
   // key -> ascending attempt times. The Map is kept in order of each key's
-  // latest recorded attempt (a key is re-inserted whenever it records one),
-  // so keys that have expired are always at the front.
+  // latest recorded attempt (a key is re-inserted whenever it records one).
   const table = new Map();
   let lastWarnedAt = null;
 
+  // Every recorded attempt in the order it was made (oldest first), as
+  // parallel arrays read from `head`. Attempt times never go down, so the
+  // entry at `head` is the oldest attempt still tracked. Each entry is one
+  // recorded attempt inside the window, so the queue is bounded by
+  // limit * maxAddresses entries.
+  let queueKeys = [];
+  let queueTimes = [];
+  let head = 0;
+
   const expired = (time, at) => at - time >= windowMs;
 
-  // Drops expired keys from the front only, stopping at the first active
-  // one: each key is dropped at most once, so the work stays bounded.
-  function dropExpiredFront(at) {
-    for (const [key, times] of table) {
-      if (!expired(times[times.length - 1], at)) break;
-      table.delete(key);
+  // Drops every expired attempt, oldest first, and any key left with none.
+  // Each attempt is dropped once, so the work stays bounded.
+  function dropExpired(at) {
+    while (head < queueTimes.length && expired(queueTimes[head], at)) {
+      const key = queueKeys[head];
+      const time = queueTimes[head];
+      head += 1;
+      const times = table.get(key);
+      if (!times) continue;
+      while (times.length > 0 && times[0] <= time) times.shift();
+      if (times.length === 0) table.delete(key);
+    }
+    if (head === queueTimes.length) {
+      queueKeys = [];
+      queueTimes = [];
+      head = 0;
+    } else if (head > 1024 && head * 2 > queueTimes.length) {
+      queueKeys = queueKeys.slice(head);
+      queueTimes = queueTimes.slice(head);
+      head = 0;
     }
   }
 
-  // One pending expiry call at a time, timed for the front key. A front key
-  // that is hit again moves to the back, so the new front expires no sooner:
-  // a call that finds nothing expired just schedules the next one.
+  function record(key, at) {
+    queueKeys.push(key);
+    queueTimes.push(at);
+    scheduleExpiry();
+  }
+
+  // One pending expiry call at a time, timed for the oldest recorded attempt.
+  // Newer attempts expire no sooner, and a call that finds nothing expired
+  // (its attempt was already dropped) just schedules the next one.
   let expiryPending = false;
   function scheduleExpiry() {
-    if (!schedule || expiryPending || table.size === 0) return;
-    const [times] = table.values();
-    const delay = Math.max(0, times[times.length - 1] + windowMs - now());
+    if (!schedule || expiryPending || head >= queueTimes.length) return;
+    const delay = Math.max(0, queueTimes[head] + windowMs - now());
     expiryPending = true;
     schedule(() => {
       expiryPending = false;
-      dropExpiredFront(now());
+      dropExpired(now());
       scheduleExpiry();
     }, Math.ceil(delay));
   }
 
   function hit(key) {
     const at = now();
-    dropExpiredFront(at);
+    dropExpired(at);
     let times = table.get(key);
     if (times) {
       while (times.length > 0 && expired(times[0], at)) times.shift();
@@ -129,7 +157,7 @@ export function createAttemptLimiter({
       times.push(at);
       table.delete(key);
       table.set(key, times);
-      scheduleExpiry();
+      record(key, at);
       return { allowed: true, tracked: true };
     }
 
@@ -141,14 +169,14 @@ export function createAttemptLimiter({
       return { allowed: true, tracked: false };
     }
     table.set(key, [at]);
-    scheduleExpiry();
+    record(key, at);
     return { allowed: true, tracked: true };
   }
 
   return {
     hit,
     get size() {
-      dropExpiredFront(now());
+      dropExpired(now());
       return table.size;
     },
     // Tracked keys as they are, without dropping expired ones (for tests).
@@ -163,7 +191,7 @@ export function createAttemptLimiter({
     // Recorded attempts still in the window for a key (for tests).
     count(key) {
       const at = now();
-      dropExpiredFront(at);
+      dropExpired(at);
       return (table.get(key) ?? []).filter((time) => !expired(time, at)).length;
     },
   };
