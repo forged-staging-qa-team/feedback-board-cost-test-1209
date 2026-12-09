@@ -1,0 +1,235 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import { openDatabase } from '../src/db.js';
+import {
+  hashPassword,
+  verifyPassword,
+  createSession,
+  getSessionUser,
+  deleteSession,
+  hashToken,
+  readSessionCookie,
+  sessionCookie,
+  clearSessionCookie,
+  cookieSecure,
+  attachUser,
+  sameOriginGuard,
+  SESSION_MAX_AGE_SECONDS,
+} from '../src/auth.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function dbWithUser(email = 'a@example.com') {
+  const db = openDatabase(':memory:');
+  const { lastInsertRowid } = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES (?, 'h', 'now')").run(email);
+  return { db, userId: Number(lastInsertRowid) };
+}
+
+describe('password hashing', () => {
+  it('salts each hash, verifies the right password and refuses a different one', async () => {
+    const a = await hashPassword('correct horse');
+    const b = await hashPassword('correct horse');
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^scrypt\$16384\$8\$1\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/);
+    expect(a).not.toContain('correct horse');
+    expect(await verifyPassword('correct horse', a)).toBe(true);
+    expect(await verifyPassword('correct horse', b)).toBe(true);
+    expect(await verifyPassword('correct horsE', a)).toBe(false);
+    expect(await verifyPassword('correct horse ', b)).toBe(false);
+  });
+
+  it('treats malformed stored strings and non-string passwords as a mismatch', async () => {
+    const good = await hashPassword('pw12345678');
+    for (const stored of [undefined, null, '', 'h', 'scrypt$1$2$3', good.replace('scrypt', 'bcrypt'), good.replace('$16384$', '$1000$'), good.replace('$16384$', `$${2 ** 30}$`), good.replace(/\$[^$]+$/, '$')]) {
+      expect(await verifyPassword('pw12345678', stored)).toBe(false);
+    }
+    expect(await verifyPassword(undefined, good)).toBe(false);
+  });
+
+  it('compares with timingSafeEqual', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
+    expect(src).toMatch(/timingSafeEqual\(actual, expected\)/);
+  });
+});
+
+describe('sessions', () => {
+  it('stores only a hash of the token and resolves the token to its user', () => {
+    const { db, userId } = dbWithUser();
+    const { token, expiresAt } = createSession(db, userId);
+    expect(Buffer.from(token, 'base64url').length).toBeGreaterThanOrEqual(32);
+    const rows = db.prepare('SELECT * FROM sessions').all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].token_hash).not.toBe(token);
+    expect(rows[0].token_hash).toBe(hashToken(token));
+    expect(JSON.stringify(rows)).not.toContain(token);
+    expect(rows[0].user_id).toBe(userId);
+    expect(new Date(expiresAt) - new Date(rows[0].created_at)).toBe(30 * DAY);
+    expect(getSessionUser(db, token)).toEqual({ id: userId, email: 'a@example.com' });
+  });
+
+  it('resolves an expired session to no user and removes it', () => {
+    const { db, userId } = dbWithUser();
+    const { token } = createSession(db, userId, new Date(Date.now() - 31 * DAY));
+    expect(getSessionUser(db, token)).toBeNull();
+    expect(db.prepare('SELECT COUNT(*) c FROM sessions').get().c).toBe(0);
+  });
+
+  it('resolves just before expiry and not at expiry', () => {
+    const { db, userId } = dbWithUser();
+    const start = new Date('2025-01-01T00:00:00.000Z');
+    const { token } = createSession(db, userId, start);
+    expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY - 1))).toEqual({ id: userId, email: 'a@example.com' });
+    expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY))).toBeNull();
+  });
+
+  it('prunes expired rows when a session is created', () => {
+    const { db, userId } = dbWithUser();
+    createSession(db, userId, new Date(Date.now() - 31 * DAY));
+    const { token } = createSession(db, userId);
+    expect(db.prepare('SELECT token_hash FROM sessions').all()).toEqual([{ token_hash: hashToken(token) }]);
+  });
+
+  it('deletes a session by token', () => {
+    const { db, userId } = dbWithUser();
+    const keep = createSession(db, userId).token;
+    const { token } = createSession(db, userId);
+    deleteSession(db, token);
+    expect(getSessionUser(db, token)).toBeNull();
+    expect(getSessionUser(db, keep)).not.toBeNull();
+  });
+
+  it('treats unknown or malformed tokens as signed out', () => {
+    const { db, userId } = dbWithUser();
+    createSession(db, userId);
+    for (const t of [undefined, null, '', 'x', 'a'.repeat(43), 'é'.repeat(43), {}]) expect(getSessionUser(db, t)).toBeNull();
+    expect(() => deleteSession(db, 'junk')).not.toThrow();
+  });
+});
+
+describe('session cookie', () => {
+  const token = 'A'.repeat(43);
+
+  it('reads the session cookie from a Cookie header, or null', () => {
+    expect(readSessionCookie(`theme=dark; session=${token}; x=1`)).toBe(token);
+    expect(readSessionCookie(`session="${token}"`)).toBe(token);
+    expect(readSessionCookie(`session=bad; session=${token}`)).toBe(token);
+    for (const h of [undefined, '', 'session=', 'session=not a token', 'sessionx=' + token, '=;;=', '%E0%A4%A']) expect(readSessionCookie(h)).toBeNull();
+  });
+
+  it('is HttpOnly, SameSite=Lax, Path=/ and lasts 30 days', () => {
+    const c = sessionCookie(token, {});
+    const attrs = c.split('; ');
+    expect(attrs[0]).toBe(`session=${token}`);
+    expect(attrs).toEqual(expect.arrayContaining(['HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=2592000']));
+    expect(SESSION_MAX_AGE_SECONDS).toBe(30 * 24 * 60 * 60);
+    expect(attrs).not.toContain('Secure');
+  });
+
+  it('is Secure in production and the setting overrides NODE_ENV either way', () => {
+    const secure = (env) => sessionCookie(token, env).split('; ').includes('Secure');
+    expect(secure({ NODE_ENV: 'production' })).toBe(true);
+    expect(secure({ NODE_ENV: 'development' })).toBe(false);
+    expect(secure({ NODE_ENV: 'production', COOKIE_SECURE: 'false' })).toBe(false);
+    expect(secure({ NODE_ENV: 'development', COOKIE_SECURE: 'true' })).toBe(true);
+    expect(secure({ COOKIE_SECURE: 'TRUE' })).toBe(true);
+    expect(clearSessionCookie({ NODE_ENV: 'production' }).split('; ')).toContain('Secure');
+    expect(clearSessionCookie({ NODE_ENV: 'production', COOKIE_SECURE: 'false' }).split('; ')).not.toContain('Secure');
+  });
+
+  it('reads process.env by default', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('COOKIE_SECURE', '');
+    expect(cookieSecure()).toBe(true);
+    expect(sessionCookie(token)).toContain('; Secure');
+    vi.stubEnv('COOKIE_SECURE', 'false');
+    expect(cookieSecure()).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
+  it('has a clearing variant that expires the cookie', () => {
+    const attrs = clearSessionCookie({}).split('; ');
+    expect(attrs[0]).toBe('session=');
+    expect(attrs).toEqual(expect.arrayContaining(['HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=0']));
+  });
+
+  it('refuses to build a cookie from a malformed token', () => {
+    expect(() => sessionCookie('a;b', {})).toThrow();
+  });
+});
+
+describe('attachUser', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function appFor(db) {
+    const app = express();
+    app.use(attachUser(db));
+    app.get('/me', (req, res) => res.json({ user: req.user }));
+    return app;
+  }
+
+  it('attaches the signed-in user from the cookie', async () => {
+    const { db, userId } = dbWithUser();
+    const { token } = createSession(db, userId);
+    const res = await request(appFor(db)).get('/me').set('Cookie', `session=${token}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ user: { id: userId, email: 'a@example.com' } });
+  });
+
+  it('attaches no user for a missing, malformed, unknown or expired cookie', async () => {
+    const { db, userId } = dbWithUser();
+    const expired = createSession(db, userId, new Date(Date.now() - 31 * DAY)).token;
+    const app = appFor(db);
+    for (const cookie of [null, 'session=', 'session=%%%;', `session=${'B'.repeat(43)}`, `session=${expired}`]) {
+      const req = request(app).get('/me');
+      if (cookie) req.set('Cookie', cookie);
+      const res = await req;
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ user: null });
+    }
+  });
+});
+
+describe('sameOriginGuard', () => {
+  const app = express();
+  app.post('/x', sameOriginGuard, (req, res) => res.status(201).json({ ok: true }));
+  const post = () => request(app).post('/x');
+
+  it('lets a same-origin JSON POST through', async () => {
+    const res = await post().set('Host', 'ideas.test').set('Origin', 'http://ideas.test').set('Content-Type', 'application/json; charset=utf-8').send('{}');
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ ok: true });
+  });
+
+  it('uses Referer when Origin is absent', async () => {
+    const ok = await post().set('Host', 'ideas.test:3000').set('Referer', 'http://ideas.test:3000/page?q=1').set('Content-Type', 'application/json').send('{}');
+    expect(ok.status).toBe(201);
+    const bad = await post().set('Host', 'ideas.test').set('Referer', 'http://evil.test/').set('Content-Type', 'application/json').send('{}');
+    expect(bad.status).toBe(403);
+  });
+
+  it('refuses a different-host Origin with JSON 403', async () => {
+    for (const origin of ['http://evil.test', 'http://ideas.test.evil.test', 'http://ideas.test:4000', 'null', 'not a url']) {
+      const res = await post().set('Host', 'ideas.test').set('Origin', origin).set('Content-Type', 'application/json').send('{}');
+      expect(res.status).toBe(403);
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      expect(res.body).toEqual({ error: expect.any(String) });
+    }
+  });
+
+  it('refuses when both Origin and Referer are missing', async () => {
+    const res = await post().set('Host', 'ideas.test').set('Content-Type', 'application/json').send('{}');
+    expect(res.status).toBe(403);
+  });
+
+  it('refuses a non-JSON body with JSON 415', async () => {
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'application/jsonx']) {
+      const res = await post().set('Host', 'ideas.test').set('Origin', 'http://ideas.test').set('Content-Type', type).send('a=1');
+      expect(res.status).toBe(415);
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      expect(res.body).toEqual({ error: expect.any(String) });
+    }
+    const none = await post().set('Host', 'ideas.test').set('Origin', 'http://ideas.test');
+    expect(none.status).toBe(415);
+  });
+});
