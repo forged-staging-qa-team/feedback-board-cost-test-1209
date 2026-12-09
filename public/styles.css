@@ -114,3 +114,7 @@ button.secondary:disabled { color: var(--accent-text); }
 .site-footer { max-width: 40rem; margin: 0 auto; padding: var(--space-3); }
 .site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
 .account-form #account-privacy a { color: var(--accent); }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
