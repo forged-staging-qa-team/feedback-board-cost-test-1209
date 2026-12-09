@@ -101,6 +101,7 @@ function votingFor(doc, fetchImpl) {
 
 function createVoting(doc, fetchImpl) {
   const { list } = ideaSection(doc);
+  const signedIn = () => accountBars.get(doc)?.isSignedIn() === true;
   // Counts sign-in changes: a vote or refresh that started before a change
   // is out of date once it arrives.
   let epoch = 0;
@@ -109,10 +110,41 @@ function createVoting(doc, fetchImpl) {
   let clock = 0;
   let refreshGeneration = 0;
   const stamps = new WeakMap();
+  // Whether the cards show the current account's votes. False from a sign-in
+  // change until a refresh for that account succeeds: a vote sent in between
+  // could add a vote the person already has (or remove one they do not).
+  let known = true;
+  let refreshing = false;
+  // Cards with a vote request out.
+  const busy = new WeakSet();
+  // Cards whose vote answered 401: the refresh that follows the sign-out
+  // leaves their total as it was, for the epoch stored here.
+  const keepCount = new WeakMap();
 
+  const buttonOf = (item) => item.querySelector('button.vote');
+  // A signed-in page waiting for its votes keeps every button off.
+  const locked = () => refreshing && signedIn();
+  function syncButton(item) {
+    const button = buttonOf(item);
+    if (button) button.disabled = busy.has(item) || locked();
+  }
+  function syncButtons() {
+    for (const item of list.children) syncButton(item);
+  }
+
+  function applyIdea(item, idea) {
+    if (keepCount.get(item) === epoch) setPressed(buttonOf(item), idea.voted === true);
+    else setVoteState(item, voteCount(idea.votes), idea.voted === true);
+  }
+
+  // Reloads every card's total and pressed state in place. Resolves true when
+  // the answer was applied and still belongs to the current account.
   async function refresh() {
     const generation = ++refreshGeneration;
     const started = ++clock;
+    known = false;
+    refreshing = true;
+    syncButtons();
     let ideas = null;
     try {
       const response = await fetchImpl('/api/ideas');
@@ -122,47 +154,71 @@ function createVoting(doc, fetchImpl) {
     } catch {
       ideas = null;
     }
-    if (generation !== refreshGeneration) return;
-    if (!ideas) {
-      // Counts stay as they are, but a signed-out page never shows a vote as on.
-      if (!accountBars.get(doc)?.isSignedIn()) {
-        for (const item of list.children) setPressed(item.querySelector('button.vote'), false);
+    if (generation !== refreshGeneration) return false;
+    refreshing = false;
+    if (ideas) {
+      const byId = new Map(ideas.filter((i) => i && typeof i === 'object' && i.id != null).map((i) => [String(i.id), i]));
+      for (const item of list.children) {
+        const idea = byId.get(item.dataset.id);
+        if (!idea || (stamps.get(item) ?? 0) > started) continue;
+        applyIdea(item, idea);
       }
-      return;
+      known = true;
+    } else if (!signedIn()) {
+      // Counts stay as they are, but a signed-out page never shows a vote as on.
+      for (const item of list.children) setPressed(buttonOf(item), false);
     }
-    const byId = new Map(ideas.filter((i) => i && typeof i === 'object' && i.id != null).map((i) => [String(i.id), i]));
-    for (const item of list.children) {
-      const idea = byId.get(item.dataset.id);
-      if (!idea || (stamps.get(item) ?? 0) > started) continue;
-      setVoteState(item, voteCount(idea.votes), idea.voted === true);
-    }
+    syncButtons();
+    return known;
   }
 
   doc.addEventListener(ACCOUNT_CHANGE, () => {
     epoch += 1;
+    // Votes belong to the account that made them: once signed out, none show
+    // as on, even before the refresh answers.
+    if (!signedIn()) for (const item of list.children) setPressed(buttonOf(item), false);
     refresh();
   });
+
+  function showError(item, text) {
+    const alert = item.querySelector('.vote-error');
+    alert.textContent = text;
+    alert.hidden = !text;
+  }
 
   async function vote(item, button) {
     const bar = accountBars.get(doc);
     if (!bar?.isSignedIn()) return openSignInForm(doc, SIGN_IN_TO_VOTE);
     if (!item.dataset.id) return;
-    const alert = item.querySelector('.vote-error');
-    const voted = button.getAttribute('aria-pressed') === 'true';
     const sentIn = epoch;
-    button.disabled = true;
-    alert.hidden = true;
-    alert.textContent = '';
+    const voted = button.getAttribute('aria-pressed') === 'true';
+    busy.add(item);
+    syncButton(item);
+    showError(item, '');
     try {
+      if (!known) {
+        // The last refresh for this account failed: load its votes first, and
+        // send the vote only if the card still shows what was clicked.
+        const loaded = await refresh();
+        if (sentIn !== epoch) return;
+        if (!loaded) throw new Error('state unknown');
+        if ((button.getAttribute('aria-pressed') === 'true') !== voted) return;
+      }
       const response = await fetchImpl(`/api/ideas/${encodeURIComponent(item.dataset.id)}/vote`, {
         method: voted ? 'DELETE' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
       if (sentIn !== epoch) return;
-      if (response.status === 401) return bar.expireSession(SIGN_IN_TO_VOTE);
+      if (response.status === 401) {
+        bar.expireSession(SIGN_IN_TO_VOTE);
+        keepCount.set(item, epoch);
+        return;
+      }
       if (response.status !== 200) throw new Error('bad status');
       const body = await response.json();
+      // Reading the body takes time too: a sign-in change in between wins.
+      if (sentIn !== epoch) return;
       if (!body || typeof body !== 'object' || !Number.isInteger(body.votes) || body.votes < 0 || typeof body.voted !== 'boolean') {
         throw new Error('bad body');
       }
@@ -170,10 +226,10 @@ function createVoting(doc, fetchImpl) {
       setVoteState(item, body.votes, body.voted);
     } catch {
       if (sentIn !== epoch) return;
-      alert.textContent = VOTE_ERROR;
-      alert.hidden = false;
+      showError(item, VOTE_ERROR);
     } finally {
-      button.disabled = false;
+      busy.delete(item);
+      syncButton(item);
     }
   }
 
@@ -184,7 +240,14 @@ function createVoting(doc, fetchImpl) {
     vote(item, button);
   });
 
-  return { refresh, epoch: () => epoch };
+  // Called for each card newly put on the page, so it follows the current
+  // account state like the cards already there.
+  function adopt(item) {
+    if (epoch > 0 && !signedIn()) setPressed(buttonOf(item), false);
+    syncButton(item);
+  }
+
+  return { refresh, adopt, epoch: () => epoch };
 }
 
 // Newest first, ties by higher id first: the same order GET /api/ideas uses.
@@ -248,13 +311,26 @@ export function initIdeaList(doc, fetchImpl) {
     // The server's order stands. Ideas posted while loading are already on
     // the page: one the response includes is shown once, where the server
     // put it, and one it misses is placed by its date among the rest.
+    // A posted card the response includes is kept as it is, element and
+    // vote state: it is newer than this snapshot, and a vote on it may be out.
     const posted = [...list.children];
-    list.replaceChildren(...ideas.map((idea) => renderIdea(doc, idea)));
-    const returned = new Set(ideas.filter((i) => i.id != null).map((i) => String(i.id)));
+    const postedById = new Map(posted.filter((item) => item.dataset.id).map((item) => [item.dataset.id, item]));
+    const kept = new Set();
+    const fresh = [];
+    list.replaceChildren(...ideas.map((idea) => {
+      const existing = idea.id != null ? postedById.get(String(idea.id)) : undefined;
+      if (existing && !kept.has(existing)) {
+        kept.add(existing);
+        return existing;
+      }
+      const item = renderIdea(doc, idea);
+      fresh.push(item);
+      return item;
+    }));
     for (const item of posted) {
-      if (item.dataset.id && returned.has(item.dataset.id)) continue;
-      insertInOrder(list, item);
+      if (!kept.has(item)) insertInOrder(list, item);
     }
+    for (const item of fresh) voting.adopt(item);
     finish('ready');
     // Someone signed in or out while the list was loading: its voted flags
     // may belong to the old session.
@@ -267,7 +343,7 @@ export function initIdeaForm(doc, fetchImpl) {
   const button = doc.getElementById('submit');
   const status = doc.getElementById('form-status');
   const list = doc.getElementById('ideas-list');
-  votingFor(doc, fetchImpl);
+  const voting = votingFor(doc, fetchImpl);
   const parts = FIELDS.map(({ name, max }) => ({
     name,
     max,
@@ -314,7 +390,9 @@ export function initIdeaForm(doc, fetchImpl) {
 
   function addIdea(idea) {
     if (idea.id != null && [...list.children].some((li) => li.dataset.id === String(idea.id))) return;
-    insertInOrder(list, renderIdea(doc, idea));
+    const item = renderIdea(doc, idea);
+    insertInOrder(list, item);
+    voting.adopt(item);
     refreshIdeaSection(doc);
   }
 

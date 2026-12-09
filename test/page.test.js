@@ -1039,7 +1039,7 @@ describe('voting on idea cards', () => {
     expect(state).toBeTruthy();
   });
 
-  it('a refresh sent before a vote answered does not overwrite that vote', async () => {
+  it('a vote cannot start while a sign-in refresh is out, so the refresh cannot undo it', async () => {
     let answerVote;
     await start({ me: 'me@example.com', ideas: [idea(1, 1)], vote: () => new Promise((r) => { answerVote = r; }) });
     const pendingLists = [];
@@ -1048,12 +1048,14 @@ describe('voting on idea cards', () => {
       if (url === '/api/ideas' && !init) return new Promise((r) => pendingLists.push(r));
       return voteImpl(url, init);
     });
-    // A sign-in change starts a refresh; a vote then starts and is answered first.
+    // A sign-in change starts a refresh; the button stays off until it answers.
     doc.dispatchEvent(new (win().CustomEvent)('accountchange'));
     click(voteButton(0));
-    answerVote(json(200, { votes: 2, voted: true }));
-    await tick();
+    expect(voteCalls()).toHaveLength(0);
     pendingLists[0](json(200, [idea(1, 1, false)]));
+    await tick();
+    click(voteButton(0));
+    answerVote(json(200, { votes: 2, voted: true }));
     await tick();
     expect(totals()).toEqual(['2 votes']);
     expect(pressed()).toEqual(['true']);
