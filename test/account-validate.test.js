@@ -39,6 +39,17 @@ describe('validateAccount', () => {
     for (const e of ['a\ud800@example.com', 'a\udc00@example.com', 'a\u0000x@example.com', 'a\tx@example.com', 'a\u007fx@example.com', 'a\u0085x@example.com', 'a\u001fx@example.com', 'ax@exam\u0000ple.com'])
       expect(validateAccount({ email: e, password: p }).errors.email).toBe(msg);
   });
+  it('refuses control characters at either end, which trimming would otherwise remove', () => {
+    const p = 'password1';
+    const msg = 'Enter an email like name@example.com.';
+    for (const e of ['\ta@example.com', 'a@example.com\n', '\ra@example.com', 'a@example.com\r\n', '\va@example.com', 'a@example.com\f', '\u0000a@example.com', 'a@example.com\u0085', ' \ta@example.com ', '\ud800a@example.com', 'a@example.com\udfff'])
+      expect(validateAccount({ email: e, password: p }).errors.email).toBe(msg);
+  });
+  it('still trims plain spaces around an email', () => {
+    const r = validateAccount({ email: '  Zoë@Example.com \u00a0', password: 'password1' });
+    expect(r.errors.email).toBeUndefined();
+    expect(r.email).toBe('zoë@example.com');
+  });
   it('accepts non-ASCII and emoji emails that are well-formed', () => {
     const p = 'password1';
     for (const e of ['zoë@example.com', 'a😀@example.com', '用户@example.com'])
