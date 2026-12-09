@@ -72,6 +72,38 @@ describe('POST /api/signup', () => {
   });
 });
 
+describe('POST /api/signup email characters', () => {
+  const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+
+  it.each([
+    ['a lone surrogate', 'a\ud800@example.com'],
+    ['a lone low surrogate at the end', 'a@example.com\udc00'],
+    ['a NUL control character', 'a\u0000x@example.com'],
+    ['a tab inside', 'a\tx@example.com'],
+    ['a leading tab', '\ta@example.com'],
+    ['a trailing newline', 'a@example.com\n'],
+  ])('refuses an email with %s: 400, errors.email, no user, no cookie', async (_name, email) => {
+    const res = await post('/api/signup', { email, password: creds.password });
+    expect(res.status).toBe(400);
+    expect(res.body.errors.email).toBe('Enter an email like name@example.com.');
+    expect(cookieOf(res)).toBeUndefined();
+    expect(userCount()).toBe(0);
+  });
+
+  it.each(['person@example.com', 'zoë@example.com', 'a😀@example.com'])('signs up %s with 201 and stores, reports and signs in with the same email', async (email) => {
+    const res = await post('/api/signup', { email, password: creds.password });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ email });
+    expect(userCount()).toBe(1);
+    expect(db.prepare('SELECT email FROM users').get().email).toBe(email);
+    const me = await request(app).get('/api/me').set('Cookie', pair(res));
+    expect(me.body).toEqual({ email });
+    const signin = await post('/api/signin', { email, password: creds.password });
+    expect(signin.status).toBe(200);
+    expect(signin.body).toEqual({ email });
+  });
+});
+
 describe('POST /api/signin', () => {
   beforeEach(() => post('/api/signup', creds));
 
