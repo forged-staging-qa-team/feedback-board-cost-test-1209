@@ -67,7 +67,9 @@ function decodeBody(req, raw, limit) {
     throw httpError(400, 'bad encoding');
   }
 
-  const text = bytes.toString('utf8');
+  // A leading UTF-8 byte order mark is allowed, as body-parser allowed it.
+  let text = bytes.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (text.trim() === '') return {};
   try {
     return JSON.parse(text);
