@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { lastUpdatedLabel } from '../src/privacy.js';
+import { lastUpdatedLabel, mailtoHref } from '../src/privacy.js';
 import realSettings from '../src/site-settings.js';
 
 const get = (siteSettings) => request(createApp({ db: openDatabase(':memory:'), siteSettings })).get('/privacy');
@@ -35,7 +35,9 @@ describe('GET /privacy', () => {
     expect(section).toMatch(/sign-in cookie[\s\S]*random token[\s\S]*hash of the token/);
     expect(section).toMatch(/network address[\s\S]*memory only[\s\S]*never written to disk/);
     expect(section).toMatch(/ideas people post[\s\S]*title[\s\S]*description[\s\S]*time posted/);
-    expect(section).toMatch(/without a name, email or account/);
+    expect(section).toMatch(/asks for no name or email, and the app does not link an idea to an account/);
+    expect(section).toMatch(/title or description is shown to everyone/);
+    expect(section).not.toMatch(/not linked to anyone|anonymous/i);
   });
 
   it('says why, who else receives it, how long, and what choices exist', async () => {
@@ -45,7 +47,8 @@ describe('GET /privacy', () => {
     }
     expect(text).toMatch(/sends none of this to outside services/);
     expect(text).toMatch(/sign out, or after 30 days/);
-    expect(text).toMatch(/at most 15 minutes, only in memory/);
+    expect(text).toMatch(/forgotten 15 minutes after your last sign-up or sign-in attempt\. They are kept only in memory/);
+    expect(text).not.toMatch(/at most 15 minutes/);
     expect(text).toMatch(/kept until you ask us to delete them/);
     expect(text).toMatch(/no way for you to change or delete your account or an idea yourself/);
   });
@@ -55,15 +58,18 @@ describe('GET /privacy', () => {
     const contact = text.split('<h2>Contact us</h2>')[1].split('<h2>')[0];
     expect(contact).toContain('Acme Co');
     expect(contact).toContain('<a href="mailto:privacy@acme.example">privacy@acme.example</a>');
-    expect(text).toMatch(/To ask us to change or delete something, email <a href="mailto:privacy@acme.example">/);
+    expect(text).toMatch(/You can ask us to change or delete them by emailing <a href="mailto:privacy@acme.example">/);
   });
 
   it('with the email empty, leaves out Contact us and every email wording', async () => {
     const { text } = await get(noEmail);
     expect(text).not.toContain('Contact us');
     expect(text).not.toMatch(/mailto|email us|Email us|undefined|null|\[object|{{|<a /);
-    expect(text).not.toMatch(/ask us to/);
+    expect(text).not.toMatch(/emailing|by email/);
     expect(text).toContain('<h2>Your choices</h2>');
+    // People can still ask for changes or deletion, without email wording.
+    expect(text).toMatch(/kept until you ask us to delete them/);
+    expect(text).toMatch(/You can ask us to change or delete them\./);
   });
 
   it('treats missing or whitespace settings as empty', async () => {
@@ -79,6 +85,35 @@ describe('GET /privacy', () => {
     expect(text).not.toContain('<script>alert');
     expect(text).not.toContain('<img');
     expect(text).toContain('&lt;script&gt;');
+  });
+
+  it('percent-encodes the mailto address so reserved characters stay in the recipient', async () => {
+    const cases = [
+      ['privacy#team@example.com', 'mailto:privacy%23team@example.com'],
+      ['a?cc=x@example.com', 'mailto:a%3Fcc%3Dx@example.com'],
+      ['100%real@example.com', 'mailto:100%25real@example.com'],
+      ['a&b@example.com', 'mailto:a%26b@example.com'],
+      ['a/b@example.com', 'mailto:a%2Fb@example.com'],
+      ['"a b"@example.com', 'mailto:%22a%20b%22@example.com'],
+      ['jos\u00e9@example.com', 'mailto:jos%C3%A9@example.com'],
+      ['privacy@acme.example', 'mailto:privacy@acme.example'],
+      ['first.last+tag@sub.example.com', 'mailto:first.last%2Btag@sub.example.com'],
+    ];
+    for (const [email, href] of cases) {
+      const { text } = await get({ ...noEmail, contactEmail: email });
+      const hrefs = [...text.matchAll(/href="(mailto:[^"]*)"/g)].map((m) => m[1].replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+      expect(hrefs.length).toBeGreaterThan(0);
+      for (const h of hrefs) {
+        expect(h).toBe(href);
+        const url = new URL(h);
+        expect(url.hash).toBe('');
+        expect(url.search).toBe('');
+        expect(decodeURIComponent(url.pathname)).toBe(email);
+      }
+      // The visible text is the address as written, HTML-escaped.
+      expect(text).toContain(`>${email.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}</a>`);
+    }
+    expect(mailtoHref('privacy#team@example.com')).toBe('mailto:privacy%23team@example.com');
   });
 
   it('shows Last updated month first', async () => {
@@ -100,6 +135,11 @@ describe('GET /privacy', () => {
   it('works with the real settings file, which names no company or email yet', async () => {
     const res = await request(createApp({ db: openDatabase(':memory:') })).get('/privacy');
     expect(res.status).toBe(200);
+    const choices = res.text.split('<h2>Your choices</h2>')[1].split('<h2>')[0];
+    expect(choices).toMatch(/You can ask us to change or delete them\./);
+    expect(res.text).toMatch(/kept until you ask us to delete them/);
+    expect(res.text).not.toContain('Contact us');
+    expect(res.text).not.toMatch(/mailto|emailing/);
     expect(res.text).toContain(`Last updated ${lastUpdatedLabel(realSettings.lastUpdated)}`);
     expect(res.text).not.toMatch(/undefined|null/);
   });

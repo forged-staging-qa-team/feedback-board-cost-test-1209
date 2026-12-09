@@ -5,6 +5,11 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 export const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+// The address as a mailto URL: percent-encoded so characters such as # ? % &
+// stay part of the recipient instead of starting a fragment or a query. The @
+// is kept as is. HTML-escape the result before putting it in an attribute.
+export const mailtoHref = (email) => `mailto:${encodeURIComponent(email.toWellFormed()).replace(/%40/g, '@')}`;
+
 const clean = (value) => (typeof value === 'string' ? value.trim() : '');
 
 // "2026-12-09" -> "Dec 9, 2026", or '' when it is not a real date.
@@ -24,7 +29,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
   const name = clean(settings?.companyName);
   const email = clean(settings?.contactEmail);
   const updated = lastUpdatedLabel(settings?.lastUpdated);
-  const mail = email ? `<a href="mailto:${escapeHtml(email)}">${escapeHtml(email)}</a>` : '';
+  const mail = email ? `<a href="${escapeHtml(mailtoHref(email))}">${escapeHtml(email)}</a>` : '';
 
   const sections = [];
   sections.push(`
@@ -38,7 +43,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li><strong>When your account was created.</strong></li>
       <li><strong>A sign-in cookie</strong>, when you sign in. It holds a random token; we keep only a hash of the token, with the time your sign-in started and when it expires.</li>
       <li><strong>Your network address</strong>, when you sign up or sign in. We count attempts per address in the app's memory only. It is never written to disk.</li>
-      <li><strong>The ideas people post</strong>: the title, the description and the time posted. Ideas are posted without a name, email or account, so an idea is not linked to anyone.</li>
+      <li><strong>The ideas people post</strong>: the title, the description and the time posted. Posting an idea asks for no name or email, and the app does not link an idea to an account. Whatever you write in the title or description is shown to everyone, so leave out anything that identifies you.</li>
     </ul>`);
 
   sections.push(`
@@ -59,15 +64,13 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>How long we keep it</h2>
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
-      <li>Attempt counts for your network address last at most 15 minutes, only in memory, and are lost when the app restarts.</li>
-      <li>${email
-        ? 'Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.'
-        : 'Accounts (email address, hashed password and creation time) and ideas are kept until the people who run this site delete them.'}</li>
+      <li>Your network address and its attempt count are forgotten 15 minutes after your last sign-up or sign-in attempt. They are kept only in memory and are lost when the app restarts.</li>
+      <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
     </ul>`);
 
   sections.push(`
     <h2>Your choices</h2>
-    <p>The app has no way for you to change or delete your account or an idea yourself.${email ? ` To ask us to change or delete something, email ${mail}.` : ''}</p>
+    <p>The app has no way for you to change or delete your account or an idea yourself. You can ask us to change or delete them${email ? ` by emailing ${mail}` : ''}.</p>
     <p>You can sign out at any time, which ends your sign-in on that browser. You can also block or delete the sign-in cookie in your browser settings; you will then need to sign in again.</p>`);
 
   if (email) {
