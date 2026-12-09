@@ -396,6 +396,33 @@ describe('attempt limit', () => {
     expect(limiterAttempt('172.16.0.0').code).toBe(200);
   });
 
+  it('keeps memory small while a flood of addresses is still counting', () => {
+    const flood = 200_000;
+    const ip = (i) => `2001:db8:1234:5678::${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}`;
+    globalThis.gc?.();
+    const before = process.memoryUsage().heapUsed;
+    for (let i = 0; i < flood; i++) expect(limiterAttempt(ip(i)).code).toBe(200);
+    globalThis.gc?.();
+    const grown = process.memoryUsage().heapUsed - before;
+    // One JS object per address would hold tens of MiB here.
+    expect(grown / 1024 / 1024).toBeLessThan(25);
+    // Every address in the flood still has its own count, none was dropped.
+    expect(app.locals.attemptLimiter.size()).toBe(flood);
+    for (const i of [0, 1, 65_536, flood - 1]) {
+      for (let n = 1; n < 20; n++) expect(limiterAttempt(ip(i)).code).toBe(200);
+      const blocked = limiterAttempt(ip(i));
+      expect(blocked.code).toBe(429);
+      expect(blocked.headers['Retry-After']).toBe(String(15 * 60));
+    }
+    // An address outside the flood is unaffected, with its own 20.
+    for (let n = 0; n < 20; n++) expect(limiterAttempt('192.0.2.77').code).toBe(200);
+    expect(limiterAttempt('192.0.2.77').code).toBe(429);
+    // Once the window passes, the flood ages out and is forgotten.
+    clock.t += ATTEMPT_WINDOW_MS;
+    expect(app.locals.attemptLimiter.size()).toBe(0);
+    expect(limiterAttempt(ip(0)).code).toBe(200);
+  }, 60_000);
+
   it('forgets an address once its newest attempt is 15 minutes old', () => {
     const start = clock.t;
     limiterAttempt('192.0.2.1');

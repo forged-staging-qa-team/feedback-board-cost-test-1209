@@ -17,6 +17,9 @@ import {
   verifyPassword,
 } from './auth.js';
 
+// getBuiltinModule avoids Vite stripping the node: prefix of node:sqlite in tests
+const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+
 const BODY_LIMIT = 10 * 1024;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status, expose: true });
@@ -119,26 +122,41 @@ export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
 
 // One limiter per app instance. Each address keeps the times of its allowed
-// attempts in the past window, so it holds at most `limit` numbers; refused
+// attempts in the past window, so it holds at most `limit` of them; refused
 // attempts are not recorded, so waiting out Retry-After always works.
 //
 // Every address keeps its own count: there is no cap on how many addresses
 // are tracked, because any cap must either merge the counts of different
-// addresses or give some address a fresh count early. Memory stays bounded by
-// pruning instead: an address is forgotten as soon as its newest attempt is a
-// full window old, so the map only ever holds addresses that made an allowed
-// attempt in the past 15 minutes. The map is kept in order of each address's
-// newest attempt (re-inserted on every allowed attempt), so expired addresses
-// are always at the front and are dropped on every call, in amortized O(1).
+// addresses or give some address a fresh count early. The counts live in a
+// private SQLite database (one per limiter, in a temporary file SQLite deletes
+// on close, never the app's own database), so the heap stays small however
+// many addresses try at once: SQLite keeps only a small page cache in memory
+// and the rest on disk. Attempts older than the window are deleted on every
+// call (an index on the time makes that cheap), so the table only ever holds
+// attempts from the past 15 minutes, at most `limit` per address.
+const LIMITER_CACHE_KIB = 2048;
+
 function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now } = {}) {
-  const entries = new Map();
-  const expired = (time, t) => time <= t - windowMs;
-  const sweep = (t) => {
-    for (const [ip, times] of entries) {
-      if (!expired(times[times.length - 1], t)) break;
-      entries.delete(ip);
-    }
-  };
+  // An empty file name makes SQLite open a private temporary database.
+  const store = new DatabaseSync('');
+  store.exec(`
+    PRAGMA journal_mode = OFF;
+    PRAGMA synchronous = OFF;
+    PRAGMA temp_store = FILE;
+    PRAGMA cache_size = -${LIMITER_CACHE_KIB};
+    CREATE TABLE attempts (ip TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+    CREATE INDEX attempts_by_ip ON attempts (ip, at);
+    CREATE INDEX attempts_by_time ON attempts (at);
+  `);
+  // An attempt ages out exactly windowMs after it was made. Expired rows are
+  // deleted a batch at a time, so no single request pays for a whole flood
+  // expiring at once; each call removes more than it adds, so they never pile
+  // up, and expired rows are ignored by the count meanwhile.
+  const prune = store.prepare('DELETE FROM attempts WHERE rowid IN (SELECT rowid FROM attempts WHERE at <= ? ORDER BY at LIMIT 256)');
+  const recent = store.prepare('SELECT count(*) AS n, min(at) AS oldest FROM attempts WHERE ip = ? AND at > ?');
+  const record = store.prepare('INSERT INTO attempts (ip, at) VALUES (?, ?)');
+  const tracked = store.prepare('SELECT count(DISTINCT ip) AS n FROM attempts WHERE at > ?');
+
   const refuse = (res, oldest, t) => {
     res.set('Retry-After', String(Math.max(1, Math.ceil((oldest + windowMs - t) / 1000))));
     return res.status(429).json({ error: TOO_MANY });
@@ -146,20 +164,15 @@ function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW
 
   const limiter = (req, res, next) => {
     const t = now();
-    sweep(t);
+    prune.run(t - windowMs);
     const ip = String(req.ip ?? req.socket?.remoteAddress ?? 'unknown');
-    const times = entries.get(ip) ?? [];
-    let aged = 0;
-    while (aged < times.length && expired(times[aged], t)) aged++;
-    if (aged > 0) times.splice(0, aged);
-    if (times.length >= limit) return refuse(res, times[0], t);
-    times.push(t);
-    // Move the address to the back: the map stays ordered by newest attempt.
-    entries.delete(ip);
-    entries.set(ip, times);
+    const { n, oldest } = recent.get(ip, t - windowMs);
+    if (n >= limit) return refuse(res, oldest, t);
+    record.run(ip, t);
     next();
   };
-  limiter.size = () => entries.size;
+  // How many addresses have an attempt still inside the window.
+  limiter.size = () => tracked.get(now() - windowMs).n;
   return limiter;
 }
 
