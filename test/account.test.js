@@ -275,10 +275,15 @@ describe('sign-up and sign-in attempt limit', () => {
     own(request(from(target)).post(url)).set('X-Test-IP', ip).send(body);
 
   it('handles the first 20 signup or signin attempts from one address, then returns 429 with Retry-After', async () => {
+    // A fixed clock moved by the test: the requests here may take any real
+    // time (slow under CPU load), as if each took one second.
+    let t = 0;
+    const app = createApp({ db, attemptLimit: { now: () => t } });
     const statuses = [];
     for (let i = 0; i < 20; i++) {
       const res = await postFrom(app, '203.0.113.7', i % 2 ? '/api/signin' : '/api/signup', { email: `u${i}@example.com`, password: 'correct horse' });
       statuses.push(res.status);
+      t += 1000;
     }
     // Sign-ups succeed; sign-ins of the other half's emails get 401, all handled normally.
     expect(statuses).toEqual(Array.from({ length: 20 }, (_, i) => (i % 2 ? 401 : 201)));
