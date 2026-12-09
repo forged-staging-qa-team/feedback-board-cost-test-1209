@@ -167,14 +167,47 @@ function requestOrigin(req) {
   return req.headers.referer;
 }
 
-function sameHost(source, hostHeader) {
-  if (typeof source !== 'string' || typeof hostHeader !== 'string' || hostHeader === '') return false;
+// Whether this request's forwarding headers may be believed: only when the
+// app's 'trust proxy' setting trusts the address the request came from.
+function trustsProxy(req) {
+  const trust = req.app?.get('trust proxy fn');
+  return typeof trust === 'function' && trust(req.socket?.remoteAddress, 0);
+}
+
+const firstValue = (header) => (typeof header === 'string' ? header.split(',')[0].trim() : '');
+
+// The origin (scheme, host and port) this request was sent to. The scheme is
+// the connection's own (https only over TLS); X-Forwarded-Proto and
+// X-Forwarded-Host count only when the proxy is explicitly trusted.
+export function ownOrigin(req) {
+  const proxied = trustsProxy(req);
+  let scheme = req.socket?.encrypted ? 'https' : 'http';
+  let host = req.headers.host;
+  if (proxied) {
+    scheme = firstValue(req.headers['x-forwarded-proto']).toLowerCase() || scheme;
+    host = firstValue(req.headers['x-forwarded-host']) || host;
+  }
+  if ((scheme !== 'http' && scheme !== 'https') || typeof host !== 'string' || host === '') return null;
+  try {
+    const url = new URL(`${scheme}://${host}`);
+    // A Host header is only host[:port]; anything else is not an origin.
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+// True only when `source` (an Origin or Referer value) has exactly this
+// request's own origin: same scheme, host and port.
+function sameOrigin(source, req) {
+  if (typeof source !== 'string') return false;
+  const own = ownOrigin(req);
+  if (own === null) return false;
   try {
     const from = new URL(source);
     if (from.protocol !== 'http:' && from.protocol !== 'https:') return false;
-    // Parse the Host header with the same scheme so default ports compare equal.
-    const own = new URL(`${from.protocol}//${hostHeader}`);
-    return own.host === from.host;
+    return from.origin === own;
   } catch {
     return false;
   }
@@ -186,14 +219,24 @@ function isJson(contentType) {
 }
 
 // For state-changing routes: refuse with JSON 403 unless the Origin header
-// (or Referer when Origin is absent) is this request's own host, and with
-// JSON 415 unless the body is declared as application/json.
-export function sameOriginGuard(req, res, next) {
-  if (!sameHost(requestOrigin(req), req.headers.host)) {
+// (or Referer when Origin is absent) is this request's own origin.
+export function originGuard(req, res, next) {
+  if (!sameOrigin(requestOrigin(req), req)) {
     return res.status(403).json({ error: 'This request must come from this site.' });
   }
+  next();
+}
+
+// Refuse with JSON 415 unless the body is declared as application/json. Put it
+// after any body size cap, so an oversized body is a 413 whatever its type.
+export function jsonGuard(req, res, next) {
   if (!isJson(req.headers['content-type'])) {
     return res.status(415).json({ error: 'Send the request as JSON.' });
   }
   next();
+}
+
+// Both checks in one: same origin (403), then JSON (415). Reads no body.
+export function sameOriginGuard(req, res, next) {
+  originGuard(req, res, () => jsonGuard(req, res, next));
 }

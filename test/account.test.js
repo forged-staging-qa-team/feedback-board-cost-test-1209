@@ -179,6 +179,57 @@ describe('request guard and body limits on account POSTs', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
   });
 
+  it.each(['/api/signup', '/api/signin', '/api/signout'])('%s refuses an Origin with another scheme or port with 403', async (path) => {
+    for (const origin of [`https://${HOST}`, `https://${HOST}:80`, `http://${HOST}:443`, `http://${HOST}:8080`, `ws://${HOST}`]) {
+      const res = await request(app).post(path).set('Host', HOST).set('Origin', origin)
+        .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT));
+      expect(res.status, origin).toBe(403);
+      expect(res.headers['set-cookie'], origin).toBeUndefined();
+    }
+    const referer = await request(app).post(path).set('Host', HOST).set('Referer', `https://${HOST}/`)
+      .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT));
+    expect(referer.status).toBe(403);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it('accepts a same-origin Origin with an explicit default port or a Referer', async () => {
+    expect((await request(app).post('/api/signup').set('Host', HOST).set('Origin', `http://${HOST}:80`)
+      .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT))).status).toBe(201);
+    expect((await request(app).post('/api/signin').set('Host', HOST).set('Referer', `${ORIGIN}/`)
+      .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT))).status).toBe(200);
+  });
+
+  it('ignores X-Forwarded-Proto and X-Forwarded-Host unless the proxy is trusted', async () => {
+    const forwarded = () => request(app).post('/api/signup').set('Host', HOST).set('Origin', 'https://ideas.example')
+      .set('X-Forwarded-Proto', 'https').set('X-Forwarded-Host', 'ideas.example')
+      .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT));
+    expect((await forwarded()).status).toBe(403);
+    app.set('trust proxy', true);
+    expect((await forwarded()).status).toBe(201);
+    // A trusted proxy that says the visitor used https still refuses an http Origin.
+    const mismatch = await request(app).post('/api/signin').set('Host', HOST).set('Origin', ORIGIN)
+      .set('X-Forwarded-Proto', 'https').set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT));
+    expect(mismatch.status).toBe(403);
+  });
+
+  it.each(['/api/signup', '/api/signin', '/api/signout'])('%s refuses an oversized body with 413 whatever its type', async (path) => {
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'application/octet-stream']) {
+      const res = await request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+        .set('Content-Type', type).send('x'.repeat(11 * 1024));
+      expect(res.status, type).toBe(413);
+      expect(res.headers['content-type']).toMatch(/json/);
+    }
+    // With no Content-Type at all.
+    const none = await request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+      .serialize((b) => b).send(Buffer.alloc(11 * 1024, 120));
+    expect(none.status).toBe(413);
+    // Exactly at the cap, a non-JSON body is still 415.
+    const atCap = await request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+      .set('Content-Type', 'text/plain').send('x'.repeat(10 * 1024));
+    expect(atCap.status).toBe(415);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
   it('answers invalid JSON with a JSON 400', async () => {
     const res = await signup('{"email":');
     expect(res.status).toBe(400);

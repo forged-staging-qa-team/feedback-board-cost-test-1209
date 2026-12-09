@@ -253,6 +253,24 @@ describe('sameOriginGuard', () => {
     }
   });
 
+  it('refuses an Origin or Referer with the same host but another scheme', async () => {
+    for (const origin of ['https://ideas.test', 'https://ideas.test:80', 'ftp://ideas.test']) {
+      const res = await post().set('Host', 'ideas.test').set('Origin', origin).set('Content-Type', 'application/json').send('{}');
+      expect(res.status, origin).toBe(403);
+    }
+    const ref = await post().set('Host', 'ideas.test:3000').set('Referer', 'https://ideas.test:3000/').set('Content-Type', 'application/json').send('{}');
+    expect(ref.status).toBe(403);
+    const ok = await post().set('Host', 'ideas.test').set('Origin', 'http://ideas.test:80').set('Content-Type', 'application/json').send('{}');
+    expect(ok.status).toBe(201);
+  });
+
+  it('refuses a Host header that is not just host and port', async () => {
+    for (const host of ['ideas.test/path', 'user@ideas.test']) {
+      const res = await post().set('Host', host).set('Origin', 'http://ideas.test').set('Content-Type', 'application/json').send('{}');
+      expect(res.status, host).toBe(403);
+    }
+  });
+
   it('refuses when both Origin and Referer are missing', async () => {
     const res = await post().set('Host', 'ideas.test').set('Content-Type', 'application/json').send('{}');
     expect(res.status).toBe(403);

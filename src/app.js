@@ -10,8 +10,9 @@ import {
   createSession,
   deleteSession,
   hashPassword,
+  jsonGuard,
+  originGuard,
   readSessionCookie,
-  sameOriginGuard,
   sessionCookie,
   verifyPassword,
 } from './auth.js';
@@ -187,12 +188,16 @@ export function createApp({ db, now = Date.now } = {}) {
   // Later routes (voting) read the signed-in user from req.user.
   app.use('/api', attachUser(db));
 
+  // Account POSTs: same origin (403), then the body cap (413, whatever the
+  // type), then JSON only (415). Only requests that pass count as attempts.
+  const accountPost = [originGuard, readBody, jsonGuard];
+
   const startSession = (res, userId) => {
     const { token } = createSession(db, userId);
     res.set('Set-Cookie', sessionCookie(token));
   };
 
-  app.post('/api/signup', sameOriginGuard, attempts, readBody, async (req, res, next) => {
+  app.post('/api/signup', ...accountPost, attempts, async (req, res, next) => {
     try {
       const { email, password, errors } = validateAccount(req.body);
       if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
@@ -213,7 +218,7 @@ export function createApp({ db, now = Date.now } = {}) {
     }
   });
 
-  app.post('/api/signin', sameOriginGuard, attempts, readBody, async (req, res, next) => {
+  app.post('/api/signin', ...accountPost, attempts, async (req, res, next) => {
     try {
       const { email, password, errors } = validateAccount(req.body);
       if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
@@ -228,7 +233,7 @@ export function createApp({ db, now = Date.now } = {}) {
     }
   });
 
-  app.post('/api/signout', sameOriginGuard, readBody, (req, res, next) => {
+  app.post('/api/signout', ...accountPost, (req, res, next) => {
     try {
       deleteSession(db, readSessionCookie(req.headers.cookie));
       res.set('Set-Cookie', clearSessionCookie()).status(204).end();
