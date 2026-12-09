@@ -155,6 +155,11 @@ export function createAttemptLimiter({
     keys() {
       return table.keys();
     },
+    // A key's recorded attempt times as they are, without dropping expired
+    // ones (for tests).
+    timestamps(key) {
+      return [...(table.get(key) ?? [])];
+    },
     // Recorded attempts still in the window for a key (for tests).
     count(key) {
       const at = now();
