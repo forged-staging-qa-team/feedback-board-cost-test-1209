@@ -204,6 +204,45 @@ describe('posting', () => {
     expect($('description-error').textContent).toBe('Add a description.');
   });
 
+  it.each([
+    ['its only error is on the title, edited while posting', { title: 'New title' }, { title: 'Title rejected.' }],
+    ['both fields were edited while posting', { title: 'New title', description: 'New description' }, { title: 'Add a title.', description: 'Add a description.' }],
+    ['its only error is on the description, edited while posting', { description: 'New description' }, { description: 'Too long.' }],
+    ['its errors name no field on the page', {}, { body: 'Bad request.' }],
+    ['its errors are not text', {}, { title: 42, description: null }],
+  ])('shows a try again message when a 400 has no error for the current draft (%s)', async (_n, edits, errors) => {
+    let resolve;
+    setup(() => new Promise((r) => { resolve = r; }));
+    type('title', 'First title');
+    type('description', 'First description');
+    await submit();
+    for (const [id, value] of Object.entries(edits)) type(id, value);
+    resolve({ status: 400, json: async () => ({ errors }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect($('form-status').hidden).toBe(false);
+    expect($('form-status').textContent).toBe("Couldn't post your idea. Please try again.");
+    expect($('title-error').hidden).toBe(true);
+    expect($('description-error').hidden).toBe(true);
+    expect($('title').hasAttribute('aria-invalid')).toBe(false);
+    expect($('title').value).toBe(edits.title ?? 'First title');
+    expect($('description').value).toBe(edits.description ?? 'First description');
+    expect($('submit').disabled).toBe(false);
+  });
+
+  it('shows only the inline message when a 400 error still applies to an unchanged field', async () => {
+    let resolve;
+    setup(() => new Promise((r) => { resolve = r; }));
+    type('title', 'First title');
+    type('description', 'First description');
+    await submit();
+    type('title', 'New title');
+    resolve({ status: 400, json: async () => ({ errors: { title: 'Title rejected.', description: 'Description rejected.' } }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect($('description-error').textContent).toBe('Description rejected.');
+    expect($('title-error').hidden).toBe(true);
+    expect($('form-status').hidden).toBe(true);
+  });
+
   it('puts a new idea above earlier ones', async () => {
     let n = 0;
     setup(async () => ({ status: 201, json: async () => ({ title: `T${++n}`, description: 'd' }) }));
