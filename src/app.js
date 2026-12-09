@@ -86,6 +86,8 @@ export function createApp({ db } = {}) {
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
+  const listIdeas = db?.prepare('SELECT id, title, description, created_at FROM ideas ORDER BY created_at DESC, id DESC');
+
   // The 10 kb cap applies to the bytes as they arrive, whatever the
   // Content-Type, charset or Content-Encoding: the body is measured before
   // anything is checked or decompressed, and decompressed output is capped too.
@@ -98,10 +100,18 @@ export function createApp({ db } = {}) {
     res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
   });
 
+  app.get('/api/ideas', (req, res, next) => {
+    try {
+      res.json(listIdeas.all());
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Posted ideas are never edited or deleted.
   app.all(['/api/ideas', '/api/ideas/:id'], (req, res, next) => {
     if (['PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-      return res.status(405).set('Allow', 'POST').json({ error: 'Ideas cannot be edited or deleted.' });
+      return res.status(405).set('Allow', 'GET, POST').json({ error: 'Ideas cannot be edited or deleted.' });
     }
     next();
   });

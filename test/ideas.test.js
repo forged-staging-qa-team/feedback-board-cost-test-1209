@@ -267,8 +267,37 @@ describe('edit and delete', () => {
     }
     expect(rows()).toEqual([{ ...idea }]);
   });
+});
 
-  it('has no GET list route', async () => {
-    expect((await request(app).get('/api/ideas')).status).toBe(404);
+describe('GET /api/ideas', () => {
+  const ins = (t, c) => db.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)').run(t, 'd', c);
+  it('returns [] when empty', async () => {
+    const res = await request(app).get('/api/ideas');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([]);
+  });
+  it('orders newest first, ties by higher id', async () => {
+    ins('old', '2024-01-01T00:00:00.000Z');
+    ins('new', '2024-03-01T00:00:00.000Z');
+    ins('tie1', '2024-02-01T00:00:00.000Z');
+    ins('tie2', '2024-02-01T00:00:00.000Z');
+    const res = await request(app).get('/api/ideas');
+    expect(res.body.map((i) => i.title)).toEqual(['new', 'tie2', 'tie1', 'old']);
+    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at']);
+  });
+  it('returns all 150', async () => {
+    for (let i = 0; i < 150; i++) ins(`t${i}`, `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`);
+    expect((await request(app).get('/api/ideas')).body).toHaveLength(150);
+  });
+  it('shows a posted idea at the top', async () => {
+    ins('seed', '2020-01-01T00:00:00.000Z');
+    await post({ title: 'fresh', description: 'x' });
+    expect((await request(app).get('/api/ideas')).body[0].title).toBe('fresh');
+  });
+  it('turns a database failure into a JSON 500', async () => {
+    db.exec('DROP TABLE ideas');
+    const res = await request(app).get('/api/ideas');
+    expect(res.status).toBe(500);
+    expect(res.body.error).toBeDefined();
   });
 });
