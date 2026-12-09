@@ -315,7 +315,7 @@ describe('idea list', () => {
     await setupList({ list: reply(200, items) });
     const gets = fetchMock.mock.calls.filter(([, init]) => !init);
     expect(gets).toHaveLength(1);
-    expect(gets[0][0]).toBe('/api/ideas');
+    expect(gets[0][0]).toBe('/api/ideas?sort=votes');
     expect(titles()).toEqual(['<b>Third</b>', 'Second', 'First']);
     const first = $('ideas-list').querySelector('li');
     expect(first.querySelector('p').textContent).toBe('<img src=x onerror=alert(1)>');
@@ -490,7 +490,7 @@ describe('votes on cards', () => {
   };
   const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
   const voteCalls = () => fetchMock.mock.calls.filter(([url]) => /\/vote$/.test(url));
-  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
+  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas?sort=votes' && !init);
   // Signed in from the first /api/me answer: the first list load plus the one
   // refresh that sign-in sends. A vote never adds to this.
   const SIGNED_IN_GETS = 2;
@@ -508,7 +508,7 @@ describe('votes on cards', () => {
       if (url === '/api/me') return reply(200, me)();
       if (url === '/api/signout') return reply(204, {})();
       if (url === '/api/ideas' && init?.method === 'POST') return post();
-      if (url === '/api/ideas') return list();
+      if (url === '/api/ideas?sort=votes' && !init) return list();
       if (/\/vote$/.test(url)) return vote(url, init);
       return reply(500, {})();
     });
@@ -831,7 +831,7 @@ describe('votes follow the account', () => {
   const pressedOf = (id) => voteButton(id).getAttribute('aria-pressed');
   const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
   const pressedIds = () => [...$('ideas-list').querySelectorAll('button.vote-button[aria-pressed="true"]')].map((b) => b.closest('li').dataset.id);
-  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
+  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas?sort=votes' && !init);
   const answer = (call, status, body) => call.resolve({ status, json: () => Promise.resolve(body) });
   let lists, votes, me, signouts, holdSignOut, accountEmail;
 
@@ -851,7 +851,7 @@ describe('votes follow the account', () => {
       if (url === '/api/me') return held(me, url, init);
       if (url === '/api/signin' || url === '/api/signup') return reply(url === '/api/signup' ? 201 : 200, { email: accountEmail })();
       if (url === '/api/signout') return holdSignOut ? held(signouts, url, init) : reply(204, {})();
-      if (url === '/api/ideas' && !init) return held(lists, url, init);
+      if (url === '/api/ideas?sort=votes' && !init) return held(lists, url, init);
       if (/\/vote$/.test(url)) return held(votes, url, init);
       return reply(500, {})();
     });
