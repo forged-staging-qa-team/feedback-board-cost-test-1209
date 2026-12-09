@@ -1,0 +1,175 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+
+// Passwords: scrypt with a random per-user salt, stored as one
+// self-describing string: scrypt$N$r$p$<salt base64>$<hash base64>.
+const SCRYPT = { N: 16384, r: 8, p: 1 };
+const SALT_BYTES = 16;
+const KEY_BYTES = 64;
+// Refuse absurd parameters in a stored string rather than burn memory on them.
+const MAX_N = 2 ** 20;
+const MAX_RP = 16;
+
+function scryptAsync(password, salt, keylen, { N, r, p }) {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, keylen, { N, r, p, maxmem: 256 * N * r + 1024 * 1024 }, (err, key) => (err ? reject(err) : resolve(key)));
+  });
+}
+
+export async function hashPassword(password) {
+  if (typeof password !== 'string') throw new TypeError('password must be a string');
+  const salt = randomBytes(SALT_BYTES);
+  const hash = await scryptAsync(password.normalize('NFC'), salt, KEY_BYTES, SCRYPT);
+  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), hash.toString('base64')].join('$');
+}
+
+// True only when `password` matches `stored`. A malformed stored string or a
+// non-string password is simply a mismatch, never an error.
+export async function verifyPassword(password, stored) {
+  if (typeof password !== 'string' || typeof stored !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [N, r, p] = parts.slice(1, 4).map(Number);
+  if (![N, r, p].every(Number.isSafeInteger)) return false;
+  if (N < 2 || N > MAX_N || (N & (N - 1)) !== 0 || r < 1 || r > MAX_RP || p < 1 || p > MAX_RP) return false;
+  const salt = Buffer.from(parts[4], 'base64');
+  const expected = Buffer.from(parts[5], 'base64');
+  if (salt.length === 0 || expected.length === 0) return false;
+  let actual;
+  try {
+    actual = await scryptAsync(password.normalize('NFC'), salt, expected.length, { N, r, p });
+  } catch {
+    return false;
+  }
+  return timingSafeEqual(actual, expected);
+}
+
+// Sessions: the browser holds a random token; the database holds only its
+// SHA-256 hash, so a leaked sessions table cannot be replayed as cookies.
+export const SESSION_DAYS = 30;
+export const SESSION_MAX_AGE_SECONDS = SESSION_DAYS * 24 * 60 * 60;
+const TOKEN_BYTES = 32;
+// base64url of 32 bytes is 43 characters.
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+export const hashToken = (token) => createHash('sha256').update(token).digest('hex');
+
+const isToken = (token) => typeof token === 'string' && TOKEN_PATTERN.test(token);
+
+export function createSession(db, userId, now = new Date()) {
+  const token = randomBytes(TOKEN_BYTES).toString('base64url');
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(hashToken(token), userId, createdAt, expiresAt);
+  return { token, expiresAt };
+}
+
+// The signed-in user ({ id, email }) for a token, or null. An expired session
+// is removed and resolves to null.
+export function getSessionUser(db, token, now = new Date()) {
+  if (!isToken(token)) return null;
+  const tokenHash = hashToken(token);
+  const row = db
+    .prepare('SELECT users.id AS id, users.email AS email, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
+    .get(tokenHash);
+  if (!row) return null;
+  if (row.expires_at <= now.toISOString()) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  return { id: Number(row.id), email: row.email };
+}
+
+export function deleteSession(db, token) {
+  if (!isToken(token)) return;
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+}
+
+// Cookies: read and written by hand, no cookie-parser.
+export const SESSION_COOKIE = 'session';
+
+// The session token from a Cookie header, or null when it is missing or
+// malformed (which simply means signed out).
+export function readSessionCookie(cookieHeader) {
+  if (typeof cookieHeader !== 'string') return null;
+  for (const pair of cookieHeader.split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq === -1 || pair.slice(0, eq).trim() !== SESSION_COOKIE) continue;
+    let value = pair.slice(eq + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1);
+    if (isToken(value)) return value;
+  }
+  return null;
+}
+
+// Secure is on in production; COOKIE_SECURE=true/false overrides either way.
+export function cookieSecure(env = process.env) {
+  const setting = env.COOKIE_SECURE?.trim().toLowerCase();
+  if (setting === 'true') return true;
+  if (setting === 'false') return false;
+  return env.NODE_ENV === 'production';
+}
+
+function cookie(value, maxAge, env) {
+  const parts = [`${SESSION_COOKIE}=${value}`, 'HttpOnly', 'SameSite=Lax', 'Path=/', `Max-Age=${maxAge}`];
+  if (cookieSecure(env)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function sessionCookie(token, env = process.env) {
+  if (!isToken(token)) throw new TypeError('invalid session token');
+  return cookie(token, SESSION_MAX_AGE_SECONDS, env);
+}
+
+export function clearSessionCookie(env = process.env) {
+  return cookie('', 0, env);
+}
+
+// Sets req.user to the signed-in { id, email }, or null when signed out.
+export function attachUser(db) {
+  return (req, res, next) => {
+    try {
+      req.user = getSessionUser(db, readSessionCookie(req.headers.cookie));
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+function requestOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin !== undefined) return origin;
+  return req.headers.referer;
+}
+
+function sameHost(source, hostHeader) {
+  if (typeof source !== 'string' || typeof hostHeader !== 'string' || hostHeader === '') return false;
+  try {
+    const from = new URL(source);
+    if (from.protocol !== 'http:' && from.protocol !== 'https:') return false;
+    // Parse the Host header with the same scheme so default ports compare equal.
+    const own = new URL(`${from.protocol}//${hostHeader}`);
+    return own.host === from.host;
+  } catch {
+    return false;
+  }
+}
+
+function isJson(contentType) {
+  if (typeof contentType !== 'string') return false;
+  return contentType.split(';')[0].trim().toLowerCase() === 'application/json';
+}
+
+// For state-changing routes: refuse with JSON 403 unless the Origin header
+// (or Referer when Origin is absent) is this request's own host, and with
+// JSON 415 unless the body is declared as application/json.
+export function sameOriginGuard(req, res, next) {
+  if (!sameHost(requestOrigin(req), req.headers.host)) {
+    return res.status(403).json({ error: 'This request must come from this site.' });
+  }
+  if (!isJson(req.headers['content-type'])) {
+    return res.status(415).json({ error: 'Send the request as JSON.' });
+  }
+  next();
+}
