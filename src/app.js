@@ -153,7 +153,7 @@ export function limiterDirFor(db) {
   return path.dirname(path.resolve(main || process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH));
 }
 
-const LIMITER_FILE = /^\.attempts-(\d+)-[0-9a-f]{16}\.db$/;
+const LIMITER_FILE = /^\.attempts-[0-9a-f]{16}\.db$/;
 const limiterFiles = new Set();
 let exitHookAdded = false;
 
@@ -165,37 +165,47 @@ const removeFile = (file) => {
   }
 };
 
-const processAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === 'EPERM';
-  }
-};
-
-// Limiter files whose process is gone (it crashed or was killed).
+// Limiter files left by a process that died. A live limiter holds an
+// exclusive lock on its file, so a file that can be read without waiting is
+// stale. Checking the lock, not a process id, stays right when a restarted
+// server gets the same process id again.
 function removeStaleLimiterFiles(dir) {
   for (const name of readdirSync(dir)) {
-    const pid = Number(LIMITER_FILE.exec(name)?.[1]);
-    if (pid && pid !== process.pid && !processAlive(pid)) removeFile(path.join(dir, name));
+    const file = path.join(dir, name);
+    if (!LIMITER_FILE.test(name) || limiterFiles.has(file)) continue;
+    let stale = false;
+    try {
+      const probe = new DatabaseSync(file, { readOnly: true, timeout: 0 });
+      try {
+        probe.prepare('SELECT count(*) FROM sqlite_schema').get();
+        stale = true;
+      } finally {
+        probe.close();
+      }
+    } catch {
+      // locked (in use) or unreadable: leave it alone
+    }
+    if (stale) removeFile(file);
   }
 }
 
 function openLimiterStore(dir) {
   mkdirSync(dir, { recursive: true });
   removeStaleLimiterFiles(dir);
-  const file = path.join(dir, `.attempts-${process.pid}-${randomBytes(8).toString('hex')}.db`);
+  const file = path.join(dir, `.attempts-${randomBytes(8).toString('hex')}.db`);
   if (!exitHookAdded) {
     exitHookAdded = true;
     process.on('exit', () => limiterFiles.forEach(removeFile));
   }
   limiterFiles.add(file);
   const store = new DatabaseSync(file);
-  // auto_vacuum only takes effect if set before the first table is made.
+  // auto_vacuum only takes effect if set before the first table is made. The
+  // rollback journal stays in memory (it only ever holds the pages one small
+  // statement changes); journal_mode = OFF is refused by node:sqlite.
+  // EXCLUSIVE keeps the file locked while this limiter lives.
   store.exec(`
     PRAGMA auto_vacuum = FULL;
-    PRAGMA journal_mode = OFF;
+    PRAGMA journal_mode = MEMORY;
     PRAGMA synchronous = OFF;
     PRAGMA locking_mode = EXCLUSIVE;
     PRAGMA cache_size = -${LIMITER_CACHE_KIB};
