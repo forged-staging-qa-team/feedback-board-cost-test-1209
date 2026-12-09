@@ -1503,6 +1503,88 @@ describe('sort switch', () => {
     expect($('ideas-count').textContent).toBe('3 ideas');
     expect(pressedOptions()).toEqual(['Newest']);
   });
+
+  // Finding 1: a switch's answer reorders cards without dropping keyboard
+  // focus from a control on a card it keeps, and never pulls focus to a card
+  // when the visitor is focused elsewhere.
+  describe('keyboard focus across a delayed switch', () => {
+    const focusOn = (element) => {
+      element.focus();
+      expect(doc.activeElement).toBe(element);
+    };
+
+    it.each([
+      ['a card that moves from first to last', 1],
+      ['a card that moves from last to first', 3],
+      ['a card that keeps its middle place', 2],
+    ])('the vote button on %s keeps focus', async (_n, id) => {
+      await loaded();
+      await press('Newest');
+      const button = voteButton(id);
+      focusOn(button);
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      expect(order()).toEqual(['3', '2', '1']);
+      expect(voteButton(id)).toBe(button);
+      expect(doc.activeElement).toBe(button);
+    });
+
+    it('focus stays on the same vote button when switching back the other way', async () => {
+      await loaded();
+      await press('Newest');
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      await press('Most votes');
+      const button = voteButton(3);
+      focusOn(button);
+      answer(lists[2], 200, BY_VOTES);
+      await flush();
+      expect(order()).toEqual(['1', '2', '3']);
+      expect(doc.activeElement).toBe(button);
+    });
+
+    it('the vote button on an idea posted during the switch keeps focus', async () => {
+      await loaded();
+      await press('Newest');
+      type('title', 'Mine');
+      type('description', 'd');
+      $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+      await flush();
+      answer(posts[0], 201, idea(5, 'Mine', { created_at: '2020-04-19T12:00:00.000Z' }));
+      await flush();
+      const button = voteButton(5);
+      focusOn(button);
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      expect($('ideas-list').querySelectorAll('li[data-id="5"]')).toHaveLength(1);
+      expect(doc.activeElement).toBe(button);
+    });
+
+    it.each([
+      ['the title field', () => $('title')],
+      ['the Newest option', () => option('Newest')],
+    ])('focus on %s stays there when the answer arrives', async (_n, target) => {
+      await loaded();
+      await press('Newest');
+      focusOn(voteButton(1));
+      // The visitor moves on before the answer arrives.
+      focusOn(target());
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      expect(order()).toEqual(['3', '2', '1']);
+      expect(doc.activeElement).toBe(target());
+    });
+
+    it('focus on a card the answer no longer lists is not moved to another card', async () => {
+      await loaded();
+      await press('Newest');
+      focusOn(voteButton(2));
+      answer(lists[1], 200, [BY_NEW[0], BY_NEW[2]]);
+      await flush();
+      expect(order()).toEqual(['3', '1']);
+      expect($('ideas-list').contains(doc.activeElement)).toBe(false);
+    });
+  });
 });
 
 describe('account bar', () => {
