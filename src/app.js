@@ -90,43 +90,60 @@ function decodeBody(req, raw, limit) {
   }
 }
 
-// Sign-up and sign-in attempts per client address: a fixed window per IP.
+// Sign-up and sign-in attempts per client address: at most ATTEMPT_LIMIT in
+// any ATTEMPT_WINDOW_MS (a sliding window, so no burst at a window boundary).
 export const ATTEMPT_LIMIT = 20;
 export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 // Hard cap on tracked addresses, so a flood of distinct IPs cannot grow
 // memory without bound even inside one window.
 const ATTEMPT_MAX_ENTRIES = 10_000;
+// How often addresses with no attempt left in the window are swept.
+const ATTEMPT_SWEEP_MS = 60 * 1000;
 const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
 
-// One limiter per app instance. Expired windows are swept at most once a
-// window, and the oldest entries go first when the cap is reached.
-function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now } = {}) {
-  const windows = new Map();
-  let nextSweep = 0;
+// One limiter per app instance. Each address keeps the times of its allowed
+// attempts in the past window (at most `limit` of them); refused attempts are
+// not recorded, so waiting out Retry-After always works. An address is only
+// forgotten once none of its attempts is inside the window. When the cap is
+// reached with every address still active, new addresses share one overflow
+// bucket with the same limit, so no active address ever loses its count.
+function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now, maxEntries = ATTEMPT_MAX_ENTRIES } = {}) {
+  const entries = new Map();
+  const overflow = [];
+  let nextSweep = -Infinity;
+  // Drops attempt times that are a full window old or older.
+  const prune = (times, t) => {
+    let i = 0;
+    while (i < times.length && times[i] <= t - windowMs) i++;
+    if (i > 0) times.splice(0, i);
+  };
   const sweep = (t) => {
-    for (const [ip, w] of windows) if (w.resetAt <= t) windows.delete(ip);
-    nextSweep = t + windowMs;
+    for (const [ip, times] of entries) if (times[times.length - 1] <= t - windowMs) entries.delete(ip);
+    nextSweep = t + Math.min(windowMs, ATTEMPT_SWEEP_MS);
   };
   const limiter = (req, res, next) => {
     const t = now();
     if (t >= nextSweep) sweep(t);
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
-    let w = windows.get(ip);
-    if (!w || w.resetAt <= t) {
-      windows.delete(ip);
-      if (windows.size >= ATTEMPT_MAX_ENTRIES) sweep(t);
-      while (windows.size >= ATTEMPT_MAX_ENTRIES) windows.delete(windows.keys().next().value);
-      w = { count: 0, resetAt: t + windowMs };
-      windows.set(ip, w);
+    let times = entries.get(ip);
+    if (!times) {
+      if (entries.size < maxEntries) {
+        times = [];
+        entries.set(ip, times);
+      } else {
+        times = overflow;
+      }
     }
-    w.count += 1;
-    if (w.count > limit) {
-      res.set('Retry-After', String(Math.max(1, Math.ceil((w.resetAt - t) / 1000))));
+    prune(times, t);
+    if (times.length >= limit) {
+      const waitMs = times[0] + windowMs - t;
+      res.set('Retry-After', String(Math.max(1, Math.ceil(waitMs / 1000))));
       return res.status(429).json({ error: TOO_MANY });
     }
+    times.push(t);
     next();
   };
-  limiter.size = () => windows.size;
+  limiter.size = () => entries.size;
   return limiter;
 }
 
