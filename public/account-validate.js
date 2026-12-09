@@ -5,6 +5,10 @@ export const EMAIL_MAX = 254;
 export const PASSWORD_MIN = 8;
 export const PASSWORD_MAX = 128;
 
+// Control characters, and text that is not well-formed UTF-16 (a lone
+// surrogate), which the database would store as U+FFFD, changing the email.
+const CONTROL = /\p{Cc}/u;
+
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 
 // Returns { email, password, errors }: email trimmed and lowercased, password
@@ -16,7 +20,7 @@ export function validateAccount(input) {
   const errors = {};
   if (email === '') errors.email = 'Add your email.';
   else if (countChars(email) > EMAIL_MAX) errors.email = `Keep the email to ${EMAIL_MAX} characters or fewer.`;
-  else if (!EMAIL_SHAPE.test(email)) errors.email = 'Enter an email like name@example.com.';
+  else if (!email.isWellFormed() || CONTROL.test(email) || !EMAIL_SHAPE.test(email)) errors.email = 'Enter an email like name@example.com.';
   if (password === '') errors.password = 'Add a password.';
   else if (countChars(password) < PASSWORD_MIN) errors.password = `Use at least ${PASSWORD_MIN} characters.`;
   else if (countChars(password) > PASSWORD_MAX) errors.password = `Keep the password to ${PASSWORD_MAX} characters or fewer.`;
