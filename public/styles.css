@@ -109,3 +109,4 @@ button:disabled {
 #account-bar-status { margin: var(--space-2) 0 0; }
 button.secondary { color: var(--accent); background: var(--bg); }
 button.secondary:disabled { color: var(--accent-text); }
+.contact-email { overflow-wrap: anywhere; }
