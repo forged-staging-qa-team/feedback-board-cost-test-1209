@@ -1,0 +1,100 @@
+import defaultSettings from './site-settings.js';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const escapeHtml = (value) =>
+  String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+const clean = (value) => (typeof value === 'string' ? value.trim() : '');
+
+// "2026-12-09" -> "Dec 9, 2026", or '' when it is not a real date.
+export function lastUpdatedLabel(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean(value));
+  if (!m) return '';
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return '';
+  return `${MONTHS[month - 1]} ${day}, ${year}`;
+}
+
+// Full HTML of the privacy page. `settings` is { companyName, contactEmail,
+// lastUpdated }; every value is HTML-escaped. The text describes only what the
+// code does: keep it in step with src/auth.js, src/attempt-limit.js and src/db.js.
+export function renderPrivacyPage(settings = defaultSettings) {
+  const name = clean(settings?.companyName);
+  const email = clean(settings?.contactEmail);
+  const updated = lastUpdatedLabel(settings?.lastUpdated);
+  const mail = email ? `<a href="mailto:${escapeHtml(email)}">${escapeHtml(email)}</a>` : '';
+
+  const sections = [];
+  sections.push(`
+    <p>This page describes what this app collects about you and what it does with it.</p>`);
+
+  sections.push(`
+    <h2>What we collect</h2>
+    <ul>
+      <li><strong>Your email address</strong>, when you create an account.</li>
+      <li><strong>Your password</strong>, when you create an account. We keep it only in scrambled, hashed form, never as you typed it.</li>
+      <li><strong>When your account was created.</strong></li>
+      <li><strong>A sign-in cookie</strong>, when you sign in. It holds a random token; we keep only a hash of the token, with the time your sign-in started and when it expires.</li>
+      <li><strong>Your network address</strong>, when you sign up or sign in. We count attempts per address in the app's memory only. It is never written to disk.</li>
+      <li><strong>The ideas people post</strong>: the title, the description and the time posted. Ideas are posted without a name, email or account, so an idea is not linked to anyone.</li>
+    </ul>`);
+
+  sections.push(`
+    <h2>Why we collect it</h2>
+    <ul>
+      <li>Your email address and password let you sign in. Your email address is also shown to you in the account bar while you are signed in.</li>
+      <li>The time your account was created is stored with the account.</li>
+      <li>The sign-in cookie keeps you signed in as you move around the page.</li>
+      <li>Your network address is used only to limit repeated sign-up and sign-in attempts.</li>
+      <li>Ideas are collected to show them on the page for everyone to read.</li>
+    </ul>`);
+
+  sections.push(`
+    <h2>Who else receives it</h2>
+    <p>The app sends none of this to outside services. It has no analytics, no outside sign-in and does not send email.</p>`);
+
+  sections.push(`
+    <h2>How long we keep it</h2>
+    <ul>
+      <li>Your sign-in ends when you sign out, or after 30 days.</li>
+      <li>Attempt counts for your network address last at most 15 minutes, only in memory, and are lost when the app restarts.</li>
+      <li>${email
+        ? 'Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.'
+        : 'Accounts (email address, hashed password and creation time) and ideas are kept until the people who run this site delete them.'}</li>
+    </ul>`);
+
+  sections.push(`
+    <h2>Your choices</h2>
+    <p>The app has no way for you to change or delete your account or an idea yourself.${email ? ` To ask us to change or delete something, email ${mail}.` : ''}</p>
+    <p>You can sign out at any time, which ends your sign-in on that browser. You can also block or delete the sign-in cookie in your browser settings; you will then need to sign in again.</p>`);
+
+  if (email) {
+    sections.push(`
+    <h2>Contact us</h2>
+    <p>${name ? `${escapeHtml(name)}: ` : 'Email us at '}${mail}</p>`);
+  }
+
+  if (updated) {
+    sections.push(`
+    <h2>Last updated</h2>
+    <p>Last updated ${escapeHtml(updated)}</p>`);
+  }
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main>
+    <h1>Privacy</h1>${sections.join('')}
+  </main>
+</body>
+</html>
+`;
+}
