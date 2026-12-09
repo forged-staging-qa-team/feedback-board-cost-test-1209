@@ -1165,6 +1165,52 @@ describe('voting on idea cards', () => {
       expect(voteCalls().map(([, init]) => init.method)).toEqual([method]);
     });
 
+    // Finding 6: a list snapshot arriving while a vote on a posted card is out
+    // must not change that card, so a failed vote leaves its earlier state.
+    it.each([
+      ['401', 401],
+      ['500', 500],
+      ['403', 403],
+      ['a network error', 0],
+    ])('a vote on a posted card that fails with %s keeps its earlier state when the first list arrives meanwhile', async (_, status) => {
+      const dom = new JSDOM(html);
+      doc = dom.window.document;
+      const list = deferred();
+      const posted = { ...idea(7, 0), created_at: '2021-01-01T00:00:00.000Z' };
+      let answerVote;
+      let listCalls = 0;
+      fetchMock = vi.fn((url, init) => {
+        if (url === '/api/me') return Promise.resolve(json(200, { email: 'me@example.com' }));
+        if (url === '/api/signout') return Promise.resolve({ status: 204, json: () => Promise.resolve(null) });
+        if (url === '/api/ideas' && init?.method === 'POST') return Promise.resolve(json(201, posted));
+        if (url === '/api/ideas') {
+          listCalls += 1;
+          return listCalls === 1 ? list.promise : Promise.resolve(json(200, [{ ...posted, votes: 5, voted: false }]));
+        }
+        if (/\/vote$/.test(url)) return new Promise((resolve, reject) => { answerVote = status === 0 ? reject : resolve; });
+        return Promise.resolve(json(500, {}));
+      });
+      initIdeaForm(doc, fetchMock);
+      const bar = initAccountBar(doc, fetchMock);
+      const loaded = initIdeaList(doc, fetchMock);
+      await bar.ready;
+      postIdea();
+      await tick();
+      const card = cards()[0];
+      click(voteButton(0));
+      list.resolve(json(200, [{ ...posted, votes: 5, voted: true }]));
+      await loaded;
+      answerVote(status === 0 ? new Error('offline') : json(status, {}));
+      await tick();
+      await tick();
+      expect(cards()[0]).toBe(card);
+      expect(totals()).toEqual(['0 votes']);
+      expect(pressed()).toEqual(['false']);
+      if (status === 401) expect($('account-message').textContent).toBe('Sign in to vote.');
+      else expect(card.querySelector('.vote-error').textContent).toBe("Couldn't save your vote. Please try again.");
+      expect(voteButton(0).disabled).toBe(false);
+    });
+
     // Finding 3: no vote is sent while the new account's state is unknown.
     it('a returning voter cannot vote while the sign-in refresh is pending, then sees the vote as pressed', async () => {
       await start({ ideas: [idea(1, 2), idea(2, 1)], vote: () => Promise.resolve(json(200, { votes: 2, voted: true })) });
