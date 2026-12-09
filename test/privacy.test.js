@@ -53,7 +53,12 @@ describe('GET /privacy', () => {
     // never recorded, so no line may say every attempt is counted or kept.
     expect(keep).toMatch(/Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made\./);
     expect(keep).toMatch(/Your network address is forgotten with its last recorded attempt\./);
-    expect(keep).toMatch(/Refused attempts, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all\./);
+    // Only the limiter's own refusals go unrecorded: a same-origin attempt is
+    // recorded before its body or password is checked, so a page saying
+    // refused attempts in general are not recorded would be false.
+    expect(keep).toMatch(/Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all\./);
+    expect(keep).toMatch(/An attempt the limit lets through is recorded even if the app then turns it down, for example for a wrong password\./);
+    expect(keep).not.toMatch(/Refused attempts/);
     expect(keep).toMatch(/Recorded attempts are kept only in memory and are lost when the app restarts\./);
     expect(keep).not.toMatch(/Each sign-up or sign-in attempt is counted/);
     expect(keep).not.toMatch(/after your last sign-up or sign-in attempt/);
