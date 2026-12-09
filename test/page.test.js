@@ -1269,6 +1269,34 @@ describe('account bar', () => {
     expect($('account-submit').compareDocumentPosition(link) & 4).toBeTruthy();
   });
 
+  it('opens every privacy link on the Ideas page in a new tab, so the drafts stay', async () => {
+    await start();
+    type('title', 'Draft title');
+    type('description', 'Draft description');
+    click('create-account-button');
+    $('account-email-input').value = 'draft@example.com';
+    const links = [...doc.querySelectorAll('a[href="/privacy"]')];
+    // The sign-up line and the footer link: both leave the page with the drafts unless they open elsewhere.
+    expect(links).toHaveLength(2);
+    expect(links).toContain($('account-privacy').querySelector('a'));
+    expect(links).toContain(doc.querySelector('footer a'));
+    for (const link of links) {
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener');
+      const note = doc.getElementById(link.getAttribute('aria-describedby'));
+      expect(note.textContent).toBe('Opens in a new tab');
+    }
+    expect($('account-privacy').querySelector('a').textContent).toBe('See what we collect and why');
+    expect(doc.querySelector('footer a').textContent).toBe('Privacy');
+    // Clicking a link does not touch the drafts or the open form.
+    for (const link of links) link.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+    expect($('title').value).toBe('Draft title');
+    expect($('description').value).toBe('Draft description');
+    expect($('account-email-input').value).toBe('draft@example.com');
+    expect(visible('account-form')).toBe(true);
+    expect(visible('account-privacy')).toBe(true);
+  });
+
   it('has a footer Privacy link and no email or password in the idea form', async () => {
     await start();
     expect(doc.querySelector('footer a[href="/privacy"]').textContent).toBe('Privacy');
