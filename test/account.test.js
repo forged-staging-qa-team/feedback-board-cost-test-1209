@@ -399,8 +399,10 @@ describe('attempt limit', () => {
     for (let i = 0; i < 20; i++) expect(attempt('192.0.2.77').code).toBe(200);
     expect(attempt('192.0.2.77').code).toBe(429);
 
-    // Once the attacker's attempts are a full window old (give or take a minute), it may try again.
-    clock.t = start + 60_000 + ATTEMPT_WINDOW_MS + 60_000;
+    // Once the attacker's attempts are a full window old, it may try again.
+    clock.t = start + 60_000 + ATTEMPT_WINDOW_MS - 1;
+    expect(attempt('overflow-attacker').code).toBe(429);
+    clock.t = start + 60_000 + ATTEMPT_WINDOW_MS;
     expect(attempt('overflow-attacker').code).toBe(200);
   });
 
