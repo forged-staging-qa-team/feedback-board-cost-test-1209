@@ -1,6 +1,6 @@
 import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
 import { validateAccount } from './account-validate.js';
-import { postedLabel, countLabel } from './format.js';
+import { postedLabel, countLabel, votesLabel } from './format.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
@@ -9,6 +9,8 @@ const FIELDS = [
 const GENERIC_ERROR = "Couldn't post your idea. Please try again.";
 const LOAD_ERROR = "Couldn't load ideas. Refresh to try again.";
 const EMPTY_MESSAGE = 'No ideas yet. Be the first to post one.';
+const SIGN_IN_TO_VOTE = 'Sign in to vote.';
+const VOTE_ERROR = "Couldn't save your vote. Please try again.";
 
 // The list section keeps its load state in data-state on #ideas-list
 // ("loading" until the first response, then "ready" or "failed"), so the form
@@ -21,6 +23,59 @@ function ideaSection(doc) {
     error: doc.getElementById('ideas-error'),
     empty: doc.getElementById('ideas-empty'),
   };
+}
+
+// Vote state lives here, once per page, keyed by idea id: { votes, voted,
+// pending, touched, error }. Cards only show it. Every update looks the card
+// up by id at the moment it applies, so an answer never reaches a card that
+// was removed or replaced. `pending` is { generation, before } for a request
+// that is out: the sign-in generation it was sent under and the count and
+// state from before the click.
+const voteStates = new WeakMap();
+const votingStarted = new WeakSet();
+
+function statesFor(doc) {
+  if (!voteStates.has(doc)) voteStates.set(doc, new Map());
+  return voteStates.get(doc);
+}
+
+function cardFor(doc, id) {
+  return [...ideaSection(doc).list.children].find((li) => li.dataset.id === id) ?? null;
+}
+
+function paintVote(card, state) {
+  const votes = card.querySelector('.votes');
+  const button = card.querySelector('.vote-button');
+  const alert = card.querySelector('.vote-error');
+  votes.textContent = votesLabel(state.votes);
+  const voted = state.voted === true;
+  button.setAttribute('aria-pressed', String(voted));
+  button.textContent = voted ? 'Voted' : 'Vote';
+  // The name starts with the visible text and says which idea it is for.
+  button.setAttribute('aria-label', `${button.textContent} for ${card.querySelector('h3')?.textContent ?? 'this idea'}`);
+  button.disabled = Boolean(state.pending);
+  alert.textContent = state.error ? VOTE_ERROR : '';
+  alert.hidden = !state.error;
+}
+
+// Takes an idea's vote fields from the server for a card about to be shown.
+// A vote that is out or has already been answered on this page stands over
+// the fields of a list response, which may be older than it.
+function adoptVotes(doc, idea) {
+  const fresh = { votes: idea.votes, voted: idea.voted === true, pending: null, touched: false, error: false };
+  if (idea.id == null) return fresh;
+  const states = statesFor(doc);
+  const key = String(idea.id);
+  const known = states.get(key);
+  if (!known) {
+    states.set(key, fresh);
+    return fresh;
+  }
+  if (!known.pending && !known.touched) {
+    known.votes = fresh.votes;
+    known.voted = fresh.voted;
+  }
+  return known;
 }
 
 function renderIdea(doc, idea) {
@@ -40,7 +95,82 @@ function renderIdea(doc, idea) {
     time.textContent = label;
     item.append(time);
   }
+  const row = doc.createElement('div');
+  const votes = doc.createElement('span');
+  const button = doc.createElement('button');
+  const alert = doc.createElement('p');
+  row.className = 'vote-row';
+  votes.className = 'votes';
+  button.type = 'button';
+  button.className = 'vote-button secondary';
+  alert.className = 'error vote-error';
+  alert.setAttribute('role', 'alert');
+  alert.hidden = true;
+  row.append(votes, button);
+  item.append(row, alert);
+  paintVote(item, adoptVotes(doc, idea));
   return item;
+}
+
+async function sendVote(doc, fetchImpl, id) {
+  const states = statesFor(doc);
+  const state = states.get(id);
+  if (!state || state.pending) return;
+  state.error = false;
+  if (!isSignedIn(doc)) {
+    paintVote(cardFor(doc, id), state);
+    openSignInForm(doc, SIGN_IN_TO_VOTE);
+    return;
+  }
+  const mine = { generation: signInGeneration(doc), before: { votes: state.votes, voted: state.voted } };
+  state.pending = mine;
+  const paint = () => {
+    const card = cardFor(doc, id);
+    if (card) paintVote(card, state);
+  };
+  paint();
+  let outcome = 'failed';
+  let body = null;
+  try {
+    const response = await fetchImpl(`/api/ideas/${encodeURIComponent(id)}/vote`, {
+      method: mine.before.voted === true ? 'DELETE' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    if (response.status === 401) {
+      outcome = 'signed-out';
+    } else if (response.status === 200) {
+      body = await response.json();
+      if (body && typeof body === 'object' && typeof body.voted === 'boolean') outcome = 'saved';
+    }
+  } catch {
+    outcome = 'failed';
+  }
+  state.pending = null;
+  if (outcome === 'saved') {
+    state.votes = body.votes;
+    state.voted = body.voted;
+    state.touched = true;
+  } else {
+    state.votes = mine.before.votes;
+    state.voted = mine.before.voted;
+    state.error = outcome === 'failed';
+  }
+  paint();
+  if (outcome === 'signed-out') openSignInForm(doc, SIGN_IN_TO_VOTE);
+}
+
+// One click listener on the list serves every card, loaded or just posted.
+function startVoting(doc, fetchImpl) {
+  if (votingStarted.has(doc)) return;
+  votingStarted.add(doc);
+  const { list } = ideaSection(doc);
+  list.addEventListener('click', (event) => {
+    const button = event.target?.closest?.('button.vote-button');
+    const card = button?.closest('li');
+    if (!card || !list.contains(card) || card.dataset.id === undefined) return;
+    sendVote(doc, fetchImpl, card.dataset.id);
+  });
 }
 
 // Newest first, ties by higher id first: the same order GET /api/ideas uses.
@@ -83,6 +213,7 @@ function refreshIdeaSection(doc) {
 
 export function initIdeaList(doc, fetchImpl) {
   const { list } = ideaSection(doc);
+  startVoting(doc, fetchImpl);
   const finish = (state) => {
     list.dataset.state = state;
     refreshIdeaSection(doc);
@@ -102,12 +233,20 @@ export function initIdeaList(doc, fetchImpl) {
     // The server's order stands. Ideas posted while loading are already on
     // the page: one the response includes is shown once, where the server
     // put it, and one it misses is placed by its date among the rest.
+    // A card already on the page keeps its element, moved to the server's
+    // position, so a vote in flight on it still finds it.
     const posted = [...list.children];
-    list.replaceChildren(...ideas.map((idea) => renderIdea(doc, idea)));
-    const returned = new Set(ideas.filter((i) => i.id != null).map((i) => String(i.id)));
+    const kept = new Set();
+    const shown = ideas.map((idea) => {
+      const existing = idea.id == null ? null : posted.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
+      if (!existing) return renderIdea(doc, idea);
+      kept.add(existing);
+      paintVote(existing, adoptVotes(doc, idea));
+      return existing;
+    });
+    list.replaceChildren(...shown);
     for (const item of posted) {
-      if (item.dataset.id && returned.has(item.dataset.id)) continue;
-      insertInOrder(list, item);
+      if (!kept.has(item)) insertInOrder(list, item);
     }
     finish('ready');
   })();
@@ -270,6 +409,12 @@ export function isSignedIn(doc) {
 // Returns an unsubscribe function (a no-op without a bar).
 export function onUserChange(doc, listener) {
   return accountBars.get(doc)?.onUserChange(listener) ?? (() => {});
+}
+
+// The bar's sign-in generation: it goes up each time the signed-in state is
+// set. A vote request remembers the one it was sent under. 0 without a bar.
+export function signInGeneration(doc) {
+  return accountBars.get(doc)?.generation() ?? 0;
 }
 
 export function initAccountBar(doc, fetchImpl) {
@@ -491,6 +636,7 @@ export function initAccountBar(doc, fetchImpl) {
     openCreateAccount: (text) => open('signup', text, createButton),
     cancel,
     isSignedIn: () => currentEmail !== null,
+    generation: () => userGeneration,
     onUserChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
