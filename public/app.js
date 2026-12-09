@@ -94,7 +94,8 @@ function repaint(doc, id) {
 function applySnapshot(doc, idea, snapshot) {
   const voting = votingFor(doc);
   const current = snapshot.epoch === voting.epoch;
-  const fresh = { votes: idea.votes, voted: current && idea.voted === true, pending: null, error: false, appliedSeq: snapshot.seq };
+  // A signed-out page never shows a pressed button.
+  const fresh = { votes: idea.votes, voted: current && isSignedIn(doc) && idea.voted === true, pending: null, error: false, appliedSeq: snapshot.seq };
   if (idea.id == null) return fresh;
   const key = String(idea.id);
   const known = voting.states.get(key);
