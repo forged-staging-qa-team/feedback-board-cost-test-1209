@@ -285,6 +285,48 @@ describe('createAttemptLimiter', () => {
     expect(timers).toHaveLength(0);
   });
 
+  it('holds no expired address or attempt time anywhere in memory, even while other attempts are still queued', () => {
+    const clock = fakeClock();
+    const timers = [];
+    const schedule = (fn, ms) => timers.push({ fn, at: clock.now() + ms });
+    const runUntil = (to) => {
+      for (;;) {
+        timers.sort((x, y) => x.at - y.at);
+        if (!timers.length || timers[0].at > to) break;
+        const due = timers.shift();
+        clock.set(Math.max(clock.now(), due.at));
+        due.fn();
+      }
+      clock.set(to);
+    };
+    const limiter = createAttemptLimiter({ now: clock.now, schedule });
+
+    limiter.hit('198.51.100.7'); // minute 0
+    runUntil(14 * MIN);
+    limiter.hit('203.0.113.9'); // minute 14, still queued at minute 15
+    runUntil(WINDOW - 1);
+    expect(limiter.held()).toEqual({ keys: ['198.51.100.7', '203.0.113.9'], times: [0, 14 * MIN] });
+    // At minute 15 the first address and its time are gone from memory,
+    // though the minute-14 attempt keeps the queue from emptying.
+    runUntil(WINDOW);
+    expect(limiter.held()).toEqual({ keys: ['203.0.113.9'], times: [14 * MIN] });
+    // Same with one address hit twice: its minute-0 time goes at minute 15.
+    runUntil(14 * MIN + WINDOW);
+    expect(limiter.held()).toEqual({ keys: [], times: [] });
+    clock.set(30 * MIN);
+    limiter.hit('192.0.2.1');
+    clock.set(31 * MIN);
+    limiter.hit('192.0.2.2');
+    clock.set(44 * MIN);
+    limiter.hit('192.0.2.2');
+    runUntil(30 * MIN + WINDOW);
+    expect(limiter.held()).toEqual({ keys: ['192.0.2.2'], times: [31 * MIN, 44 * MIN] });
+    runUntil(31 * MIN + WINDOW);
+    expect(limiter.held()).toEqual({ keys: ['192.0.2.2'], times: [44 * MIN] });
+    runUntil(44 * MIN + WINDOW);
+    expect(limiter.held()).toEqual({ keys: [], times: [] });
+  });
+
   it('still refuses the 21st attempt in 15 minutes when the timer has pruned older ones', () => {
     const clock = fakeClock();
     const timers = [];

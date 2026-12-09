@@ -188,6 +188,16 @@ export function createAttemptLimiter({
     timestamps(key) {
       return [...(table.get(key) ?? [])];
     },
+    // Every address and attempt time this limiter still holds anywhere in
+    // memory, read as it is without any cleanup: the table and the whole
+    // backing store of the expiry queue, consumed slots included (for tests).
+    held() {
+      const keys = new Set(table.keys());
+      const times = [...table.values()].flat();
+      for (const key of queueKeys) if (key !== undefined) keys.add(key);
+      for (const time of queueTimes) if (time !== undefined) times.push(time);
+      return { keys: [...keys].sort(), times: [...new Set(times)].sort((x, y) => x - y) };
+    },
     // Recorded attempts still in the window for a key (for tests).
     count(key) {
       const at = now();
