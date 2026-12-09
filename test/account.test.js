@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { gzipSync } from 'node:zlib';
 import { openDatabase } from '../src/db.js';
@@ -140,6 +140,85 @@ describe('guards on the account POSTs', () => {
       expect(res.status).toBe(403);
     }
     expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it('returns 403 when the Origin or Referer has another scheme on the same host', async () => {
+    const users = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+    for (const url of routes) {
+      for (const origin of ['https://board.example', 'https://board.example:80', 'ws://board.example', 'ftp://board.example']) {
+        const res = await request(app).post(url).set('Host', 'board.example').set('Origin', origin).send(creds);
+        expect(res.status, `${url} ${origin}`).toBe(403);
+        expect(res.headers['content-type']).toMatch(/json/);
+        expect(res.headers['set-cookie']).toBeUndefined();
+      }
+      const referer = await request(app).post(url).set('Host', 'board.example').set('Referer', 'https://board.example/').send(creds);
+      expect(referer.status).toBe(403);
+    }
+    expect(users()).toBe(0);
+    // The matching scheme, host and port still work.
+    const ok = await request(app).post('/api/signup').set('Host', 'board.example').set('Origin', 'http://board.example').send(creds);
+    expect(ok.status).toBe(201);
+    const port = await request(app).post('/api/signin').set('Host', 'board.example:3000').set('Referer', 'http://board.example:3000/').send(creds);
+    expect(port.status).toBe(200);
+  });
+
+  describe('behind a proxy that handles https', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    const viaProxy = (origin, proto) =>
+      request(app).post('/api/signup').set('Host', 'board.example').set('Origin', origin).set('X-Forwarded-Proto', proto).send(creds);
+
+    it('ignores X-Forwarded-Proto unless TRUST_PROXY=true', async () => {
+      vi.stubEnv('TRUST_PROXY', '');
+      expect((await viaProxy('https://board.example', 'https')).status).toBe(403);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+    });
+
+    it('with TRUST_PROXY=true, compares the Origin with the forwarded scheme', async () => {
+      vi.stubEnv('TRUST_PROXY', 'true');
+      expect((await viaProxy('http://board.example', 'https')).status).toBe(403);
+      expect((await viaProxy('https://board.example', 'http')).status).toBe(403);
+      expect((await viaProxy('https://board.example', 'https, http')).status).toBe(201);
+    });
+  });
+
+  it('returns 403 from another origin before reading the body: malformed JSON, bad charset or bad encoding', async () => {
+    const cross = (url, type) => request(app).post(url).set('Host', '127.0.0.1').set('Origin', 'http://evil.example').set('Content-Type', type);
+    for (const url of routes) {
+      const cases = [
+        ['malformed JSON', cross(url, 'application/json').send('{invalid')],
+        ['latin1 charset', cross(url, 'application/json; charset=latin1').send('{}')],
+        ['unknown encoding', cross(url, 'application/json').set('Content-Encoding', 'br').send('{}')],
+        ['broken gzip', cross(url, 'application/json').set('Content-Encoding', 'gzip').send('not gzip')],
+        ['not JSON', cross(url, 'text/plain').send('hello')],
+        ['valid JSON', cross(url, 'application/json').send(JSON.stringify(creds))],
+      ];
+      for (const [name, req] of cases) {
+        const res = await req;
+        expect(res.status, `${url} ${name}`).toBe(403);
+        expect(res.body).toEqual({ error: 'This request must come from this site.' });
+      }
+      // Measuring still comes first: an oversized cross-origin body is 413.
+      const big = await cross(url, 'application/json; charset=latin1').send('x'.repeat(11 * 1024));
+      expect(big.status).toBe(413);
+    }
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it('returns 415 for a same-origin non-JSON body before trying to decode it', async () => {
+    for (const url of routes) {
+      const res = await own(request(app).post(url)).set('Content-Type', 'text/plain; charset=latin1').set('Content-Encoding', 'br').send('{nope');
+      expect(res.status).toBe(415);
+      expect(res.headers['content-type']).toMatch(/json/);
+    }
+  });
+
+  it('still decodes same-origin JSON: bad charset is 415, gzip and a BOM work', async () => {
+    const charset = await own(request(app).post('/api/signup')).set('Content-Type', 'application/json; charset=latin1').send(JSON.stringify(creds));
+    expect(charset.status).toBe(415);
+    const gz = await own(request(app).post('/api/signup')).set('Content-Type', 'application/json').set('Content-Encoding', 'gzip').serialize((b) => b).send(gzipSync(JSON.stringify(creds)));
+    expect(gz.status).toBe(201);
+    const bom = await own(request(app).post('/api/signin')).set('Content-Type', 'application/json; charset=utf-8').send('\ufeff' + JSON.stringify(creds));
+    expect(bom.status).toBe(200);
   });
 
   it('returns 403 with no Origin or Referer', async () => {
