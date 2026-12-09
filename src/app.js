@@ -3,6 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
+import { validateAccount } from '../public/account-validate.js';
+import {
+  attachUser,
+  clearSessionCookie,
+  createSession,
+  deleteSession,
+  hashPassword,
+  readSessionCookie,
+  sameOriginGuard,
+  sessionCookie,
+  verifyPassword,
+} from './auth.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -78,9 +90,57 @@ function decodeBody(req, raw, limit) {
   }
 }
 
+// Sign-up and sign-in attempts per client address: a fixed window per IP.
+export const ATTEMPT_LIMIT = 20;
+export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+// Hard cap on tracked addresses, so a flood of distinct IPs cannot grow
+// memory without bound even inside one window.
+const ATTEMPT_MAX_ENTRIES = 10_000;
+const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
+
+// One limiter per app instance. Expired windows are swept at most once a
+// window, and the oldest entries go first when the cap is reached.
+function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now } = {}) {
+  const windows = new Map();
+  let nextSweep = 0;
+  const sweep = (t) => {
+    for (const [ip, w] of windows) if (w.resetAt <= t) windows.delete(ip);
+    nextSweep = t + windowMs;
+  };
+  const limiter = (req, res, next) => {
+    const t = now();
+    if (t >= nextSweep) sweep(t);
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    let w = windows.get(ip);
+    if (!w || w.resetAt <= t) {
+      windows.delete(ip);
+      if (windows.size >= ATTEMPT_MAX_ENTRIES) sweep(t);
+      while (windows.size >= ATTEMPT_MAX_ENTRIES) windows.delete(windows.keys().next().value);
+      w = { count: 0, resetAt: t + windowMs };
+      windows.set(ip, w);
+    }
+    w.count += 1;
+    if (w.count > limit) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil((w.resetAt - t) / 1000))));
+      return res.status(429).json({ error: TOO_MANY });
+    }
+    next();
+  };
+  limiter.size = () => windows.size;
+  return limiter;
+}
+
+// Compared against when the email is unknown, so a missing account takes as
+// long to refuse as a wrong password.
+let dummyHash;
+const getDummyHash = () => (dummyHash ??= hashPassword('not-a-real-password'));
+
+const WRONG_SIGN_IN = 'Wrong email or password.';
+const EMAIL_TAKEN = 'An account with this email already exists. Sign in instead.';
+
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
-export function createApp({ db } = {}) {
+export function createApp({ db, now = Date.now } = {}) {
   const app = express();
   app.locals.db = db;
 
@@ -98,6 +158,69 @@ export function createApp({ db } = {}) {
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
     res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
+  });
+
+  // Accounts are only for voting: posting ideas above needs no cookie.
+  const findUserByEmail = db?.prepare('SELECT id, email, password_hash FROM users WHERE email_fold(email) = email_fold(?)');
+  const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
+  const attempts = createAttemptLimiter({ now });
+  app.locals.attemptLimiter = attempts;
+
+  // Later routes (voting) read the signed-in user from req.user.
+  app.use('/api', attachUser(db));
+
+  const startSession = (res, userId) => {
+    const { token } = createSession(db, userId, new Date(now()));
+    res.set('Set-Cookie', sessionCookie(token));
+  };
+
+  app.post('/api/signup', sameOriginGuard, attempts, readBody, async (req, res, next) => {
+    try {
+      const { email, password, errors } = validateAccount(req.body);
+      if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
+      if (findUserByEmail.get(email)) return res.status(409).json({ errors: { email: EMAIL_TAKEN } });
+      const passwordHash = await hashPassword(password);
+      let userId;
+      try {
+        userId = Number(insertUser.run(email, passwordHash, new Date(now()).toISOString()).lastInsertRowid);
+      } catch (err) {
+        // Another sign-up with the same email won the race.
+        if (/UNIQUE/i.test(err.message)) return res.status(409).json({ errors: { email: EMAIL_TAKEN } });
+        throw err;
+      }
+      startSession(res, userId);
+      res.status(201).json({ email });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/signin', sameOriginGuard, attempts, readBody, async (req, res, next) => {
+    try {
+      const { email, password, errors } = validateAccount(req.body);
+      if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
+      const user = findUserByEmail.get(email);
+      const ok = await verifyPassword(password, user ? user.password_hash : await getDummyHash());
+      if (!user || !ok) return res.status(401).json({ error: WRONG_SIGN_IN });
+      deleteSession(db, readSessionCookie(req.headers.cookie));
+      startSession(res, Number(user.id));
+      res.status(200).json({ email: user.email });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/signout', sameOriginGuard, readBody, (req, res, next) => {
+    try {
+      deleteSession(db, readSessionCookie(req.headers.cookie));
+      res.set('Set-Cookie', clearSessionCookie()).status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/me', (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ email: req.user ? req.user.email : null });
   });
 
   app.get('/api/ideas', (req, res, next) => {
@@ -120,9 +243,10 @@ export function createApp({ db } = {}) {
 
   // JSON errors only, never an HTML stack trace.
   app.use((err, req, res, next) => {
-    if (err.status === 413 || err.type === 'entity.too.large') return res.status(413).json({ error: 'That post is too large.' });
+    const isIdea = req.path.startsWith('/api/ideas');
+    if (err.status === 413 || err.type === 'entity.too.large') return res.status(413).json({ error: isIdea ? 'That post is too large.' : 'That request is too large.' });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request body is not valid JSON.' });
-    if (err.status === 415) return res.status(415).json({ error: 'Send the idea as UTF-8 JSON.' });
+    if (err.status === 415) return res.status(415).json({ error: isIdea ? 'Send the idea as UTF-8 JSON.' : 'Send the request as UTF-8 JSON.' });
     if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'The request could not be read.' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong.' });
