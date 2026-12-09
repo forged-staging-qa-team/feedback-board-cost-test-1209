@@ -667,6 +667,58 @@ describe('votes on cards', () => {
     expect(listGets()).toHaveLength(1);
   });
 
+  it.each([
+    ['vote', { votes: 4, voted: false }, 'POST', '4 votes', 'false'],
+    ['unvote', { votes: 6, voted: true }, 'DELETE', '6 votes', 'true'],
+    ['vote on a 1-vote idea', { votes: 1, voted: false }, 'POST', '1 vote', 'false'],
+  ])('a 401 while the bar still shows signed in (%s) signs the bar out, opens sign-in and keeps the count', async (_n, state, method, label, pressed) => {
+    const changes = [];
+    const { bar } = await start({ list: reply(200, [idea(1, 'One', state)]), vote: reply(401, { error: 'Sign in to vote.' }) });
+    bar.onUserChange((known) => changes.push(known));
+    expect($('account-signed-in').hidden).toBe(false);
+    await clickVote(1);
+    expect(voteCalls()[0][1].method).toBe(method);
+    expect($('account-signed-in').hidden).toBe(true);
+    expect($('account-signed-out').hidden).toBe(false);
+    expect($('account-email').textContent).toBe('');
+    expect(changes).toEqual([false]);
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-form-title').textContent).toBe('Sign in');
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect(card(1).querySelector('.votes').textContent).toBe(label);
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe(pressed);
+    expect(voteButton(1).disabled).toBe(false);
+    expect(alertOf(1).textContent).toBe('');
+    expect(listGets()).toHaveLength(1);
+    // A later click is now a signed-out click: nothing is sent.
+    await clickVote(1);
+    expect(voteCalls()).toHaveLength(1);
+  });
+
+  it('a 401 for a vote sent before the visitor signed in again leaves the new session alone', async () => {
+    const vote = deferred();
+    await start({
+      list: reply(200, [idea(1, 'One', { votes: 4 })]),
+      vote: vote.call,
+    });
+    voteButton(1).click();
+    $('sign-out-button').click();
+    await flush();
+    $('sign-in-button').click();
+    $('account-email-input').value = 'other@example.com';
+    $('account-password').value = 'password123';
+    fetchMock.mockImplementationOnce(() => reply(200, { email: 'other@example.com' })());
+    $('account-form').dispatchEvent(new (win().Event)('submit', { cancelable: true }));
+    await flush();
+    expect($('account-email').textContent).toBe('other@example.com');
+    vote.answer(401, { error: 'Sign in to vote.' });
+    await flush();
+    expect($('account-signed-in').hidden).toBe(false);
+    expect($('account-email').textContent).toBe('other@example.com');
+    expect($('account-form').hidden).toBe(true);
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+  });
+
   it('lands a vote on a card posted while the list loads on the card shown after the list arrives', async () => {
     const list = deferred();
     const vote = deferred();
