@@ -37,7 +37,7 @@ describe('POST /api/ideas', () => {
     const res = await post({ title: '  Dark mode ', description: '  Please add it.  ', created_at: '2000-01-01T00:00:00.000Z' });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ title: 'Dark mode', description: 'Please add it.' });
-    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'title']);
+    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'title', 'voted', 'votes']);
     const t = Date.parse(res.body.created_at);
     expect(t).toBeGreaterThanOrEqual(before);
     expect(t).toBeLessThanOrEqual(Date.now());
@@ -265,7 +265,8 @@ describe('edit and delete', () => {
       const res = await request(app)[method](url).send({ title: 'Changed', description: 'Changed' });
       expect([404, 405]).toContain(res.status);
     }
-    expect(rows()).toEqual([{ ...idea }]);
+    const { votes, voted, ...stored } = idea;
+    expect(rows()).toEqual([stored]);
   });
 });
 
@@ -283,7 +284,7 @@ describe('GET /api/ideas', () => {
     ins('tie2', '2024-02-01T00:00:00.000Z');
     const res = await request(app).get('/api/ideas');
     expect(res.body.map((i) => i.title)).toEqual(['new', 'tie2', 'tie1', 'old']);
-    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at']);
+    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'votes', 'voted']);
   });
   it('returns all 150', async () => {
     for (let i = 0; i < 150; i++) ins(`t${i}`, `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`);

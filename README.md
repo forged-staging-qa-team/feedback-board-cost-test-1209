@@ -22,6 +22,9 @@ The page has an account bar under the "Ideas" heading. Visitors can create an ac
 - There is no password reset. Someone who forgets their password creates a new account; the sign-in form says so.
 - Repeated attempts are limited (see below).
 
+## Voting
+Signed-in people can vote on an idea once and take the vote back (`POST` / `DELETE /api/ideas/:id/vote`, both safe to repeat). Everyone sees each idea's vote total; nobody can see who voted. Vote requests are not counted by the sign-up and sign-in attempt limit.
+
 ## Sign-up and sign-in attempt limit
 Each client address gets at most 20 sign-up or sign-in attempts in any 15 minutes (shared between the two); more get a 429 with a `Retry-After` header. IPv6 addresses count by their /64 block. Counts live in the app's memory only, so they reset when the app restarts, and at most 10,000 addresses are tracked at once (when all are active, new addresses are not limited and a warning is logged). The address is the connection's own address: behind a proxy every visitor shares the proxy's address, and so its limit.
 

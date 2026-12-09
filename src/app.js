@@ -119,7 +119,21 @@ export function createApp({ db, attemptLimit } = {}) {
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
-  const listIdeas = db?.prepare('SELECT id, title, description, created_at FROM ideas ORDER BY created_at DESC, id DESC');
+  // Vote totals and the requester's own flag come from the one query. With a
+  // null user id (signed out) the EXISTS never matches, so voted is 0.
+  const listIdeas = db?.prepare(
+    `SELECT id, title, description, created_at,
+            (SELECT COUNT(*) FROM votes WHERE votes.idea_id = ideas.id) AS votes,
+            EXISTS (SELECT 1 FROM votes WHERE votes.idea_id = ideas.id AND votes.user_id = ?) AS voted
+       FROM ideas ORDER BY created_at DESC, id DESC`,
+  );
+  const findIdea = db?.prepare('SELECT id FROM ideas WHERE id = ?');
+  const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
+  const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
+  const voteState = db?.prepare(
+    `SELECT (SELECT COUNT(*) FROM votes WHERE idea_id = ?) AS votes,
+            EXISTS (SELECT 1 FROM votes WHERE idea_id = ? AND user_id = ?) AS voted`,
+  );
 
   const findUser = db?.prepare('SELECT id, email, password_hash FROM users WHERE email_fold(email) = email_fold(?)');
   const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
@@ -138,7 +152,7 @@ export function createApp({ db, attemptLimit } = {}) {
     if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
-    res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
+    res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at, votes: 0, voted: false });
   });
 
   // Sign-up and sign-in share one attempt count per client address (req.ip;
@@ -223,11 +237,34 @@ export function createApp({ db, attemptLimit } = {}) {
 
   app.get('/api/ideas', (req, res, next) => {
     try {
-      res.json(listIdeas.all());
+      const rows = listIdeas.all(req.user?.id ?? null).map((row) => ({ ...row, votes: Number(row.votes), voted: row.voted === 1 }));
+      // The body depends on who is asking.
+      res.set('Cache-Control', 'no-store').json(rows);
     } catch (err) {
       next(err);
     }
   });
+
+  // Voting. The user always comes from the session (req.user), never from the
+  // request. Both routes are idempotent and answer { votes, voted }. They run
+  // the same guard chain as sign-out and are not counted by the attempt limit.
+  const vote = (add) => (req, res, next) => {
+    try {
+      if (!req.user) return res.status(401).set('Cache-Control', 'no-store').json({ error: 'Sign in to vote.' });
+      const ideaId = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+      if (ideaId === null || !Number.isSafeInteger(ideaId) || !findIdea.get(ideaId)) {
+        return res.status(404).json({ error: 'That idea does not exist.' });
+      }
+      if (add) insertVote.run(req.user.id, ideaId, new Date().toISOString());
+      else deleteVote.run(req.user.id, ideaId);
+      const state = voteState.get(ideaId, ideaId, req.user.id);
+      res.set('Cache-Control', 'no-store').json({ votes: Number(state.votes), voted: state.voted === 1 });
+    } catch (err) {
+      next(err);
+    }
+  };
+  app.post('/api/ideas/:id/vote', accountPost, vote(true));
+  app.delete('/api/ideas/:id/vote', accountPost, vote(false));
 
   // Posted ideas are never edited or deleted.
   app.all(['/api/ideas', '/api/ideas/:id'], (req, res, next) => {
