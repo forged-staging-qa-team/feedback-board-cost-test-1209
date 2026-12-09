@@ -1,7 +1,6 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
 import { validateAccount } from '../public/account-validate.js';
@@ -82,19 +81,21 @@ function checkBodyFormat(req) {
   return encoding;
 }
 
-function decodeBody(req, raw, limit) {
-  if (!req.is('application/json')) return {};
-
+// Decompresses a JSON body, capping the output at `limit` bytes (413). Bad
+// compressed data is a 400.
+function inflateBody(req, raw, limit) {
   const encoding = checkBodyFormat(req);
-  let bytes = raw;
   try {
-    if (encoding === 'gzip') bytes = gunzipSync(raw, { maxOutputLength: limit });
-    else if (encoding === 'deflate') bytes = inflateSync(raw, { maxOutputLength: limit });
+    if (encoding === 'gzip') return gunzipSync(raw, { maxOutputLength: limit });
+    if (encoding === 'deflate') return inflateSync(raw, { maxOutputLength: limit });
   } catch (err) {
     if (err.code === 'ERR_BUFFER_TOO_LARGE') throw httpError(413, 'too large');
     throw httpError(400, 'bad encoding');
   }
+  return raw;
+}
 
+function parseBody(bytes) {
   // A leading UTF-8 byte order mark is allowed, as body-parser allowed it.
   let text = bytes.toString('utf8');
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
@@ -106,58 +107,38 @@ function decodeBody(req, raw, limit) {
   }
 }
 
+function decodeBody(req, raw, limit) {
+  if (!req.is('application/json')) return {};
+  return parseBody(inflateBody(req, raw, limit));
+}
+
 // Sign-up and sign-in attempts per client address: at most ATTEMPT_LIMIT in
 // any ATTEMPT_WINDOW_MS (a sliding window, so no burst at a window boundary).
 export const ATTEMPT_LIMIT = 20;
 export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
-// Hard cap on tracked addresses, so a flood of distinct IPs cannot grow
-// memory without bound even inside one window.
-const ATTEMPT_MAX_ENTRIES = 10_000;
-// How often addresses with no attempt left in the window are swept.
-const ATTEMPT_SWEEP_MS = 60 * 1000;
 const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
 
-// Addresses that arrive while the map is full are counted in a sketch of
-// OVERFLOW_ROWS x OVERFLOW_WIDTH cells instead. Its memory is fixed, it never
-// under-counts, and two addresses only share a limit if they collide in
-// every row of a secret, per-instance hash.
-const OVERFLOW_ROWS = 2;
-const OVERFLOW_WIDTH = 4096;
-
 // One limiter per app instance. Each address keeps the times of its allowed
-// attempts in the past window (at most `limit` of them); refused attempts are
-// not recorded, so waiting out Retry-After always works. An address is only
-// forgotten once none of its attempts is inside the window, and is never
-// evicted while it still has one. When the map is full, new addresses are
-// counted in the overflow sketch; when room frees up, an address joining the
-// map starts from the sketch's count for it, so it never gets a fresh count.
-function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now, maxEntries = ATTEMPT_MAX_ENTRIES } = {}) {
+// attempts in the past window, so it holds at most `limit` numbers; refused
+// attempts are not recorded, so waiting out Retry-After always works.
+//
+// Every address keeps its own count: there is no cap on how many addresses
+// are tracked, because any cap must either merge the counts of different
+// addresses or give some address a fresh count early. Memory stays bounded by
+// pruning instead: an address is forgotten as soon as its newest attempt is a
+// full window old, so the map only ever holds addresses that made an allowed
+// attempt in the past 15 minutes. The map is kept in order of each address's
+// newest attempt (re-inserted on every allowed attempt), so expired addresses
+// are always at the front and are dropped on every call, in amortized O(1).
+function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now } = {}) {
   const entries = new Map();
-  const salt = randomBytes(16);
-  const cells = Array.from({ length: OVERFLOW_ROWS }, () => new Array(OVERFLOW_WIDTH).fill(null));
-  let nextSweep = -Infinity;
-  // Drops attempt times that are a full window old or older.
-  const prune = (times, t) => {
-    let i = 0;
-    while (i < times.length && times[i] <= t - windowMs) i++;
-    if (i > 0) times.splice(0, i);
-    return times;
-  };
+  const expired = (time, t) => time <= t - windowMs;
   const sweep = (t) => {
-    for (const [ip, times] of entries) if (times[times.length - 1] <= t - windowMs) entries.delete(ip);
-    nextSweep = t + Math.min(windowMs, ATTEMPT_SWEEP_MS);
+    for (const [ip, times] of entries) {
+      if (!expired(times[times.length - 1], t)) break;
+      entries.delete(ip);
+    }
   };
-  // The address's cell in each row, pruned to the window.
-  const overflowCells = (ip, t) => {
-    const digest = createHash('sha256').update(salt).update(ip).digest();
-    return cells.map((row, r) => {
-      const col = digest.readUInt32BE(r * 4) % OVERFLOW_WIDTH;
-      return prune((row[col] ??= []), t);
-    });
-  };
-  // The fewest attempts any of the address's cells holds: never fewer than
-  // the address itself made.
-  const leastCell = (list) => list.reduce((a, b) => (b.length < a.length ? b : a));
   const refuse = (res, oldest, t) => {
     res.set('Retry-After', String(Math.max(1, Math.ceil((oldest + windowMs - t) / 1000))));
     return res.status(429).json({ error: TOO_MANY });
@@ -165,27 +146,17 @@ function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW
 
   const limiter = (req, res, next) => {
     const t = now();
-    if (t >= nextSweep) sweep(t);
+    sweep(t);
     const ip = String(req.ip ?? req.socket?.remoteAddress ?? 'unknown');
-    let times = entries.get(ip);
-    if (!times) {
-      const overflow = overflowCells(ip, t);
-      if (entries.size >= maxEntries) {
-        const least = leastCell(overflow);
-        if (least.length >= limit) return refuse(res, Math.min(...overflow.map((c) => c[0])), t);
-        for (const cell of overflow) {
-          cell.push(t);
-          // A full cell keeps its newest attempts: it can only over-count.
-          if (cell.length > limit) cell.shift();
-        }
-        return next();
-      }
-      times = leastCell(overflow).slice();
-      entries.set(ip, times);
-    }
-    prune(times, t);
+    const times = entries.get(ip) ?? [];
+    let aged = 0;
+    while (aged < times.length && expired(times[aged], t)) aged++;
+    if (aged > 0) times.splice(0, aged);
     if (times.length >= limit) return refuse(res, times[0], t);
     times.push(t);
+    // Move the address to the back: the map stays ordered by newest attempt.
+    entries.delete(ip);
+    entries.set(ip, times);
     next();
   };
   limiter.size = () => entries.size;
@@ -236,26 +207,29 @@ export function createApp({ db, now = Date.now } = {}) {
   // type), then JSON only (415, also for an unreadable charset or encoding).
   // Only requests that pass these count as attempts.
   const accountPost = [originGuard, readBody, jsonGuard];
-  // Sign-up and sign-in: the same checks, but the attempt is counted before
-  // the body is decoded, so malformed JSON, encoding or charset still counts.
+  // Sign-up and sign-in: the same checks, including the cap on decompressed
+  // size (413), answer before the attempt is counted. Bad compressed data or
+  // malformed JSON still counts: its 400 is only sent after the limiter.
   const readRaw = (req, res, next) => readRawBody(req, BODY_LIMIT, next);
-  const formatGuard = (req, res, next) => {
+  const inflate = (req, res, next) => {
     try {
-      checkBodyFormat(req);
+      req.inflatedBody = inflateBody(req, req.rawBody, BODY_LIMIT);
+    } catch (err) {
+      if (err.status !== 400) return next(err);
+      req.bodyError = err;
+    }
+    next();
+  };
+  const parse = (req, res, next) => {
+    if (req.bodyError) return next(req.bodyError);
+    try {
+      req.body = parseBody(req.inflatedBody);
     } catch (err) {
       return next(err);
     }
     next();
   };
-  const decode = (req, res, next) => {
-    try {
-      req.body = decodeBody(req, req.rawBody, BODY_LIMIT);
-    } catch (err) {
-      return next(err);
-    }
-    next();
-  };
-  const attemptPost = [originGuard, readRaw, jsonGuard, formatGuard, attempts, decode];
+  const attemptPost = [originGuard, readRaw, jsonGuard, inflate, attempts, parse];
 
   const startSession = (res, userId) => {
     const { token } = createSession(db, userId);

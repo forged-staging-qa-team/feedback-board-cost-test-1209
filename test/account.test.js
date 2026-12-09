@@ -3,6 +3,7 @@ import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp, ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS } from '../src/app.js';
 import { hashToken } from '../src/auth.js';
+import { gzipSync } from 'node:zlib';
 
 const HOST = '127.0.0.1';
 const ORIGIN = `http://${HOST}`;
@@ -337,73 +338,96 @@ describe('attempt limit', () => {
     expect((await signin({}, { ip })).status).toBe(429);
   });
 
+  // Calls the limiter directly, as a client at `ip`; returns the response stub.
+  const limiterAttempt = (ip) => {
+    const res = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.code = c; return this; }, json() { return this; } };
+    app.locals.attemptLimiter({ ip }, res, () => {});
+    return res;
+  };
+
   it('keeps a blocked address blocked when many other addresses try in the same window', () => {
-    const limiter = app.locals.attemptLimiter;
-    const attempt = (ip) => {
-      const res = { status: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, json() { return this; } };
-      res.status = function status(code) { res.code = code; return res; };
-      res.code = 200;
-      limiter({ ip }, res, () => {});
-      return res;
-    };
-    for (let i = 0; i < 20; i++) expect(attempt('2001:db8::1').code).toBe(200);
-    expect(attempt('2001:db8::1').code).toBe(429);
-    for (let i = 0; i < 19; i++) expect(attempt('2001:db8::2').code).toBe(200);
-    for (let i = 3; i <= 10_002; i++) attempt(`2001:db8::${i.toString(16)}`);
-    expect(limiter.size()).toBeLessThanOrEqual(10_001);
+    for (let i = 0; i < 20; i++) expect(limiterAttempt('2001:db8::1').code).toBe(200);
+    expect(limiterAttempt('2001:db8::1').code).toBe(429);
+    for (let i = 0; i < 19; i++) expect(limiterAttempt('2001:db8::2').code).toBe(200);
+    for (let i = 3; i <= 12_002; i++) limiterAttempt(`2001:db8::${i.toString(16)}`);
     // Neither the blocked address nor the one with 19 attempts gets a fresh count.
-    const blocked = attempt('2001:db8::1');
+    const blocked = limiterAttempt('2001:db8::1');
     expect(blocked.code).toBe(429);
     expect(blocked.headers['Retry-After']).toBe(String(15 * 60));
-    expect(attempt('2001:db8::2').code).toBe(200);
-    expect(attempt('2001:db8::2').code).toBe(429);
+    expect(limiterAttempt('2001:db8::2').code).toBe(200);
+    expect(limiterAttempt('2001:db8::2').code).toBe(429);
     // Once the window passes, everything is pruned and addresses start fresh.
     clock.t += ATTEMPT_WINDOW_MS;
-    expect(attempt('2001:db8::1').code).toBe(200);
-    expect(limiter.size()).toBe(1);
+    expect(limiterAttempt('2001:db8::1').code).toBe(200);
+    expect(app.locals.attemptLimiter.size()).toBe(1);
   });
 
-  it('keeps independent, lasting counts for new addresses once 10,000 addresses are tracked', () => {
-    const limiter = app.locals.attemptLimiter;
-    const attempt = (ip) => {
-      const res = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.code = c; return this; }, json() { return this; } };
-      limiter({ ip }, res, () => {});
-      return res;
-    };
+  it('keeps every address independent, however many addresses are trying', () => {
     const start = clock.t;
-    for (let i = 0; i < 10_000; i++) expect(attempt(`10.${i >> 8}.${i & 255}.1`).code).toBe(200);
-    expect(limiter.size()).toBe(10_000);
-
+    // 10,000 addresses with one attempt each, then 1,024 more that use up all 20.
+    for (let i = 0; i < 10_000; i++) expect(limiterAttempt(`10.${i >> 8}.${i & 255}.1`).code).toBe(200);
     clock.t = start + 60_000;
-    for (let i = 0; i < 20; i++) expect(attempt('overflow-attacker').code, `attempt ${i + 1}`).toBe(200);
-    const blocked = attempt('overflow-attacker');
-    expect(blocked.code).toBe(429);
-    expect(Number(blocked.headers['Retry-After'])).toBeGreaterThan(0);
-    // Other new addresses each get their own 20, unaffected by the attacker or each other.
-    for (const ip of ['overflow-innocent', '2001:db8:ffff::1', '198.51.100.250']) {
-      for (let i = 0; i < 20; i++) expect(attempt(ip).code, `${ip} attempt ${i + 1}`).toBe(200);
-      expect(attempt(ip).code, ip).toBe(429);
+    for (let i = 0; i < 1024; i++) {
+      const ip = `172.16.${i >> 8}.${i & 255}`;
+      for (let n = 0; n < 20; n++) expect(limiterAttempt(ip).code).toBe(200);
+      expect(limiterAttempt(ip).code).toBe(429);
     }
-    // Tracked addresses keep their own counts too.
-    for (let i = 0; i < 19; i++) expect(attempt('10.0.0.1').code).toBe(200);
-    expect(attempt('10.0.0.1').code).toBe(429);
+    // 4,096 new addresses each get their first attempt and their own 20.
+    for (let i = 0; i < 4096; i++) {
+      expect(limiterAttempt(`2001:db8:aaaa::${i.toString(16)}`).code, `new address ${i}`).toBe(200);
+    }
+    for (let i = 0; i < 64; i++) {
+      const ip = `2001:db8:aaaa::${i.toString(16)}`;
+      for (let n = 1; n < 20; n++) expect(limiterAttempt(ip).code).toBe(200);
+      expect(limiterAttempt(ip).code).toBe(429);
+    }
+    // The first 10,000 still have 19 attempts left each.
+    for (let n = 0; n < 19; n++) expect(limiterAttempt('10.0.0.1').code).toBe(200);
+    expect(limiterAttempt('10.0.0.1').code).toBe(429);
 
-    // The 10,000 tracked addresses age out and are swept, freeing room. The
-    // attacker's attempts are still inside its 15 minutes: no fresh count.
+    // The first 10,000 age out and are dropped; the blocked addresses do not
+    // get a fresh count until their own attempts are 15 minutes old.
     clock.t = start + ATTEMPT_WINDOW_MS;
-    expect(attempt('overflow-attacker').code).toBe(429);
-    expect(attempt('overflow-innocent').code).toBe(429);
-    clock.t = start + ATTEMPT_WINDOW_MS + 30_000;
-    expect(attempt('overflow-attacker').code).toBe(429);
-    // A brand new address now gets a tracked entry and its own 20.
-    for (let i = 0; i < 20; i++) expect(attempt('192.0.2.77').code).toBe(200);
-    expect(attempt('192.0.2.77').code).toBe(429);
-
-    // Once the attacker's attempts are a full window old, it may try again.
+    expect(limiterAttempt('172.16.0.0').code).toBe(429);
+    expect(app.locals.attemptLimiter.size()).toBe(1 + 1024 + 4096);
     clock.t = start + 60_000 + ATTEMPT_WINDOW_MS - 1;
-    expect(attempt('overflow-attacker').code).toBe(429);
+    expect(limiterAttempt('172.16.0.0').code).toBe(429);
     clock.t = start + 60_000 + ATTEMPT_WINDOW_MS;
-    expect(attempt('overflow-attacker').code).toBe(200);
+    expect(limiterAttempt('172.16.0.0').code).toBe(200);
+  });
+
+  it('forgets an address once its newest attempt is 15 minutes old', () => {
+    const start = clock.t;
+    limiterAttempt('192.0.2.1');
+    clock.t = start + 1000;
+    limiterAttempt('192.0.2.2');
+    clock.t = start + 2000;
+    limiterAttempt('192.0.2.1');
+    expect(app.locals.attemptLimiter.size()).toBe(2);
+    // 192.0.2.2's only attempt has aged out; 192.0.2.1's newest has not.
+    clock.t = start + 1000 + ATTEMPT_WINDOW_MS;
+    limiterAttempt('192.0.2.3');
+    expect(app.locals.attemptLimiter.size()).toBe(2);
+    clock.t = start + 2000 + ATTEMPT_WINDOW_MS;
+    limiterAttempt('192.0.2.3');
+    expect(app.locals.attemptLimiter.size()).toBe(1);
+  });
+
+  // A small gzip body that decompresses to more than the 10 KB cap.
+  const gzipBomb = (path, ip) => request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+    .set('X-Forwarded-For', ip).set('Content-Type', 'application/json').set('Content-Encoding', 'gzip')
+    .serialize((b) => b).send(gzipSync(JSON.stringify({ ...ACCOUNT, pad: 'x'.repeat(11 * 1024) })));
+
+  it('answers an oversized compressed body with 413, before and after the limit is reached', async () => {
+    const ip = '203.0.113.11';
+    expect((await gzipBomb('/api/signup', ip)).status).toBe(413);
+    for (let i = 0; i < 20; i++) expect((await signin({}, { ip })).status).toBe(400);
+    expect((await signin({}, { ip })).status).toBe(429);
+    for (const path of ['/api/signup', '/api/signin']) {
+      const res = await gzipBomb(path, ip);
+      expect(res.status).toBe(413);
+      expect(res.body).toEqual({ error: 'That request is too large.' });
+    }
   });
 
   it('counts malformed sign-up and sign-in bodies as attempts', async () => {
@@ -423,6 +447,8 @@ describe('attempt limit', () => {
     }
     // The size, type and origin checks still answer first and are not attempts.
     expect((await signin({ ...ACCOUNT, pad: 'x'.repeat(11 * 1024) }, { ip })).status).toBe(413);
+    expect((await gzipBomb('/api/signin', ip)).status).toBe(413);
+    expect((await gzipBomb('/api/signup', ip)).status).toBe(413);
     expect((await request(app).post('/api/signin').set('Host', HOST).set('Origin', ORIGIN).set('X-Forwarded-For', ip)
       .set('Content-Type', 'text/plain').send('{}')).status).toBe(415);
     // Another address is not affected, and well-formed attempts still work.
@@ -435,6 +461,7 @@ describe('attempt limit', () => {
     const ip = '203.0.113.10';
     for (let i = 0; i < 25; i++) {
       expect((await signin({ ...ACCOUNT, pad: 'x'.repeat(11 * 1024) }, { ip })).status).toBe(413);
+      expect((await gzipBomb(i % 2 ? '/api/signin' : '/api/signup', ip)).status).toBe(413);
       expect((await request(app).post('/api/signup').set('Host', HOST).set('Origin', ORIGIN).set('X-Forwarded-For', ip)
         .set('Content-Type', 'text/plain').send('{}')).status).toBe(415);
       expect((await request(app).post('/api/signup').set('Host', HOST).set('Origin', 'https://evil.example').set('X-Forwarded-For', ip)
