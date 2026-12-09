@@ -1,6 +1,6 @@
 # feedback-board-cost-test-1209
 
-A public page where people post ideas anonymously and see them newest first.
+A public page where people post ideas anonymously and see them by most votes or newest.
 
 ## Setup
 Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
@@ -19,6 +19,9 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 
 ## Privacy page
 `GET /privacy` serves a page (`src/privacy.js`) that says what the app collects, why, who else receives it, how long it is kept and how to ask for changes, filled in from the site settings file. It describes what the app does and is not legal advice: have a person check it before launch.
+
+## Idea list order
+`GET /api/ideas` takes `sort`: `votes` (the default, most votes first) or `new` (newest first). The page opens on most votes, with a switch to newest. Ties go to the newest idea, then the higher id. Every idea comes back on one page, with no paging. Any other `sort` value gets a 400.
 
 ## Accounts
 The page has an account bar under the "Ideas" heading. Visitors can create an account or sign in with an email and password to be recognized for later features; posting ideas stays anonymous and needs no account.
