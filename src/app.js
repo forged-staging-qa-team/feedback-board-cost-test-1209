@@ -18,6 +18,7 @@ import {
   verifyPassword,
 } from './auth.js';
 import { addressKey, createAttemptLimiter } from './attempt-limit.js';
+import { renderPrivacyPage } from './privacy.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -112,7 +113,8 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 
 // `attemptLimit` passes options to createAttemptLimiter (clock, cap, warn),
 // for tests. Each app keeps its own counts in memory.
-export function createApp({ db, attemptLimit } = {}) {
+// `siteSettings` replaces src/site-settings.js on the privacy page, for tests.
+export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const app = express();
   app.locals.db = db;
   const limiter = createAttemptLimiter(attemptLimit);
@@ -235,6 +237,11 @@ export function createApp({ db, attemptLimit } = {}) {
       return res.status(405).set('Allow', 'GET, POST').json({ error: 'Ideas cannot be edited or deleted.' });
     }
     next();
+  });
+
+  // Registered before the static files.
+  app.get('/privacy', (req, res) => {
+    res.type('html').send(renderPrivacyPage(siteSettings));
   });
 
   app.use(express.static(publicDir));
