@@ -53,6 +53,13 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
       expires_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at);
+    CREATE TABLE IF NOT EXISTS votes (
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      idea_id INTEGER NOT NULL REFERENCES ideas (id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, idea_id)
+    );
+    CREATE INDEX IF NOT EXISTS votes_idea_id ON votes (idea_id);
   `);
   return db;
 }
