@@ -1,6 +1,6 @@
 # feedback-board-cost-test-1209
 
-A public page where people post ideas anonymously and see them newest first.
+A public page where people post ideas anonymously and see them by most votes or newest.
 
 ## Setup
 Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
@@ -15,6 +15,9 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 - `COOKIE_SECURE`: `true` or `false` to force the sign-in cookie's `Secure` flag on or off (default: on when `NODE_ENV=production`, so a production deploy sends the cookie only over https; set `COOKIE_SECURE=false` to allow it over plain http, for example when testing locally).
 - `NODE_ENV`: set to `production` on a live host. It turns the cookie's `Secure` flag on unless `COOKIE_SECURE` says otherwise (default: unset, flag off).
 - `TRUST_PROXY`: set to `true` when a proxy in front of the app handles https, so sign-up and sign-in compare the page's address with the proxy's `X-Forwarded-Proto`. Without it, a host that handles https in front of the app refuses sign-up and sign-in (default: off).
+
+## Idea list order
+`GET /api/ideas` takes `sort`: `votes` (the default, most votes first) or `new` (newest first). The page opens on most votes, with a switch to newest. Ties go to the newest idea, then the higher id. Every idea comes back on one page, with no paging. Any other `sort` value gets a 400.
 
 ## Accounts
 The page has an account bar under the "Ideas" heading. Visitors can create an account or sign in with an email and password to be recognized for later features; posting ideas stays anonymous and needs no account.

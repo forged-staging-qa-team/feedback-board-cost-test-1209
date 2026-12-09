@@ -120,7 +120,7 @@ describe('vote and unvote', () => {
 });
 
 describe('ideas carry vote totals', () => {
-  it('lists votes and the requester\'s own voted flag in newest-first order', async () => {
+  it('lists votes and the requester\'s own voted flag in most-votes order', async () => {
     const a = await signUp('a@example.com');
     const b = await signUp('b@example.com');
     const first = (await postIdea('first')).body.id;
@@ -131,10 +131,10 @@ describe('ideas carry vote totals', () => {
 
     const forA = await request(app).get('/api/ideas').set('Cookie', a);
     expect(forA.headers['cache-control']).toBe('no-store');
-    expect(forA.body.map((i) => [i.id, i.votes, i.voted])).toEqual([[second, 1, false], [first, 2, true]]);
+    expect(forA.body.map((i) => [i.id, i.votes, i.voted])).toEqual([[first, 2, true], [second, 1, false]]);
     const forB = await request(app).get('/api/ideas').set('Cookie', b);
-    expect(forB.body.map((i) => [i.id, i.votes, i.voted])).toEqual([[second, 1, true], [first, 2, true]]);
-    const out = await request(app).get('/api/ideas');
+    expect(forB.body.map((i) => [i.id, i.votes, i.voted])).toEqual([[first, 2, true], [second, 1, true]]);
+    const out = await request(app).get('/api/ideas?sort=new');
     expect(out.body.map((i) => [i.id, i.votes, i.voted])).toEqual([[second, 1, false], [first, 2, false]]);
   });
 
