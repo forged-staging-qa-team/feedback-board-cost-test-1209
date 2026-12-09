@@ -1,5 +1,7 @@
 import express from 'express';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
@@ -19,6 +21,7 @@ import {
 
 // getBuiltinModule avoids Vite stripping the node: prefix of node:sqlite in tests
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+import { DEFAULT_DATABASE_PATH } from './db.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -128,26 +131,83 @@ const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
 // Every address keeps its own count: there is no cap on how many addresses
 // are tracked, because any cap must either merge the counts of different
 // addresses or give some address a fresh count early. The counts live in a
-// private SQLite database (one per limiter, in a temporary file SQLite deletes
-// on close, never the app's own database), so the heap stays small however
-// many addresses try at once: SQLite keeps only a small page cache in memory
-// and the rest on disk. Attempts older than the window are deleted on every
-// call (an index on the time makes that cheap), so the table only ever holds
-// attempts from the past 15 minutes, at most `limit` per address.
+// private SQLite database (one per limiter, never the app's own database), so
+// the heap stays small however many addresses try at once: SQLite keeps only
+// a small page cache in memory and the rest in the file.
+//
+// That file sits next to the app's database (the persistent disk), not in
+// SQLite's temporary folder, which is often memory-backed (/tmp on tmpfs), so
+// a flood of addresses fills disk, not memory. It is removed when the process
+// exits, and files left by a process that died are removed at the next start
+// (SQLite refuses to write a file unlinked while open). auto_vacuum = FULL gives freed pages
+// back to the file system on every delete, so the file shrinks again once a
+// flood's attempts expire. Attempts older than the window are deleted on
+// every call (an index on the time makes that cheap), so the table only ever
+// holds attempts from the past 15 minutes, at most `limit` per address.
 const LIMITER_CACHE_KIB = 2048;
 
-function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now } = {}) {
-  // An empty file name makes SQLite open a private temporary database.
-  const store = new DatabaseSync('');
+// Folder for the limiter's file: the app database's own folder, or, for an
+// in-memory app database (tests), the folder the app database would use.
+export function limiterDirFor(db) {
+  const main = db?.prepare('PRAGMA database_list').all().find((d) => d.name === 'main')?.file;
+  return path.dirname(path.resolve(main || process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH));
+}
+
+const LIMITER_FILE = /^\.attempts-(\d+)-[0-9a-f]{16}\.db$/;
+const limiterFiles = new Set();
+let exitHookAdded = false;
+
+const removeFile = (file) => {
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // best effort: a file that cannot be removed now goes at the next start
+  }
+};
+
+const processAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+};
+
+// Limiter files whose process is gone (it crashed or was killed).
+function removeStaleLimiterFiles(dir) {
+  for (const name of readdirSync(dir)) {
+    const pid = Number(LIMITER_FILE.exec(name)?.[1]);
+    if (pid && pid !== process.pid && !processAlive(pid)) removeFile(path.join(dir, name));
+  }
+}
+
+function openLimiterStore(dir) {
+  mkdirSync(dir, { recursive: true });
+  removeStaleLimiterFiles(dir);
+  const file = path.join(dir, `.attempts-${process.pid}-${randomBytes(8).toString('hex')}.db`);
+  if (!exitHookAdded) {
+    exitHookAdded = true;
+    process.on('exit', () => limiterFiles.forEach(removeFile));
+  }
+  limiterFiles.add(file);
+  const store = new DatabaseSync(file);
+  // auto_vacuum only takes effect if set before the first table is made.
   store.exec(`
+    PRAGMA auto_vacuum = FULL;
     PRAGMA journal_mode = OFF;
     PRAGMA synchronous = OFF;
-    PRAGMA temp_store = FILE;
+    PRAGMA locking_mode = EXCLUSIVE;
     PRAGMA cache_size = -${LIMITER_CACHE_KIB};
     CREATE TABLE attempts (ip TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
     CREATE INDEX attempts_by_ip ON attempts (ip, at);
     CREATE INDEX attempts_by_time ON attempts (at);
   `);
+  return { store, file };
+}
+
+function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW_MS, now = Date.now, dir } = {}) {
+  const { store, file } = openLimiterStore(dir);
   // An attempt ages out exactly windowMs after it was made. Expired rows are
   // deleted a batch at a time, so no single request pays for a whole flood
   // expiring at once; each call removes more than it adds, so they never pile
@@ -155,7 +215,8 @@ function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW
   const prune = store.prepare('DELETE FROM attempts WHERE rowid IN (SELECT rowid FROM attempts WHERE at <= ? ORDER BY at LIMIT 256)');
   const recent = store.prepare('SELECT count(*) AS n, min(at) AS oldest FROM attempts WHERE ip = ? AND at > ?');
   const record = store.prepare('INSERT INTO attempts (ip, at) VALUES (?, ?)');
-  const tracked = store.prepare('SELECT count(DISTINCT ip) AS n FROM attempts WHERE at > ?');
+  // Grouped by the (ip, at) index, so it needs no temporary sort table.
+  const tracked = store.prepare('SELECT count(*) AS n FROM (SELECT ip FROM attempts GROUP BY ip HAVING max(at) > ?)');
 
   const refuse = (res, oldest, t) => {
     res.set('Retry-After', String(Math.max(1, Math.ceil((oldest + windowMs - t) / 1000))));
@@ -173,6 +234,9 @@ function createAttemptLimiter({ limit = ATTEMPT_LIMIT, windowMs = ATTEMPT_WINDOW
   };
   // How many addresses have an attempt still inside the window.
   limiter.size = () => tracked.get(now() - windowMs).n;
+  // Bytes the limiter's file holds on disk, and where it was opened.
+  limiter.storeBytes = () => store.prepare('PRAGMA page_count').get().page_count * store.prepare('PRAGMA page_size').get().page_size;
+  limiter.storeFile = file;
   return limiter;
 }
 
@@ -187,7 +251,9 @@ const EMAIL_TAKEN = 'An account with this email already exists. Sign in instead.
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 // `now` is the attempt limiter's clock, injectable for tests.
-export function createApp({ db, now = Date.now } = {}) {
+// `limiterDir` is where the attempt limiter keeps its file (default: the app
+// database's folder).
+export function createApp({ db, now = Date.now, limiterDir = limiterDirFor(db) } = {}) {
   const app = express();
   app.locals.db = db;
 
@@ -210,7 +276,7 @@ export function createApp({ db, now = Date.now } = {}) {
   // Accounts are only for voting: posting ideas above needs no cookie.
   const findUserByEmail = db?.prepare('SELECT id, email, password_hash FROM users WHERE email_fold(email) = email_fold(?)');
   const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
-  const attempts = createAttemptLimiter({ now });
+  const attempts = createAttemptLimiter({ now, dir: limiterDir });
   app.locals.attemptLimiter = attempts;
 
   // Later routes (voting) read the signed-in user from req.user.
