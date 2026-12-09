@@ -282,9 +282,28 @@ describe('GET /api/ideas', () => {
     ins('new', '2024-03-01T00:00:00.000Z');
     ins('tie1', '2024-02-01T00:00:00.000Z');
     ins('tie2', '2024-02-01T00:00:00.000Z');
-    const res = await request(app).get('/api/ideas');
+    const res = await request(app).get('/api/ideas?sort=new');
     expect(res.body.map((i) => i.title)).toEqual(['new', 'tie2', 'tie1', 'old']);
     expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'votes', 'voted']);
+  });
+  it('defaults to most votes, ties newest then higher id', async () => {
+    ins('old', '2024-01-01T00:00:00.000Z');
+    ins('new', '2024-03-01T00:00:00.000Z');
+    ins('tie1', '2024-02-01T00:00:00.000Z');
+    ins('tie2', '2024-02-01T00:00:00.000Z');
+    db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('u@x.com', 'h', 'c')").run();
+    db.prepare("INSERT INTO votes (user_id, idea_id, created_at) VALUES (1, 1, 'c')").run();
+    for (const q of ['', '?sort=votes']) {
+      const res = await request(app).get(`/api/ideas${q}`);
+      expect(res.body.map((i) => i.title)).toEqual(['old', 'new', 'tie2', 'tie1']);
+    }
+  });
+  it.each(['?sort=top', '?sort=', '?sort=votes&sort=new', '?sort[a]=votes', '?sort=VOTES'])('refuses %s with 400', async (q) => {
+    ins('a', '2024-01-01T00:00:00.000Z');
+    const res = await request(app).get(`/api/ideas${q}`);
+    expect(res.status).toBe(400);
+    expect(typeof res.body.error).toBe('string');
+    expect(Array.isArray(res.body)).toBe(false);
   });
   it('returns all 150', async () => {
     for (let i = 0; i < 150; i++) ins(`t${i}`, `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`);
