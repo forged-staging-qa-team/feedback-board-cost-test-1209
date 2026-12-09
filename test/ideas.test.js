@@ -108,6 +108,46 @@ describe('POST /api/ideas', () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it.each([
+    'application/json',
+    'application/json; charset=utf-8',
+    'text/plain',
+    'application/octet-stream',
+    'application/x-www-form-urlencoded',
+    'application/merge-patch+json',
+    'multipart/form-data; boundary=x',
+  ])('refuses an over 10 kb %s body with a JSON 413', async (type) => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', type)
+      .send(JSON.stringify({ title: 't', description: 'd', pad: 'x'.repeat(11 * 1024) }));
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(typeof res.body.error).toBe('string');
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('refuses an over 10 kb body with no Content-Type', async () => {
+    const res = await request(app).post('/api/ideas').unset('Content-Type')
+      .send(Buffer.from('x'.repeat(11 * 1024)));
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('accepts a JSON body just under 10 kb', async () => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json')
+      .send(JSON.stringify({ title: 't', description: 'd', pad: 'x'.repeat(9 * 1024) }));
+    expect(res.status).toBe(201);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('treats a small non-JSON body as blank, storing nothing', async () => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'text/plain')
+      .send(JSON.stringify({ title: 't', description: 'd' }));
+    expect(res.status).toBe(400);
+    expect(Object.keys(res.body.errors)).toEqual(['title', 'description']);
+    expect(rows()).toHaveLength(0);
+  });
+
   it('answers malformed JSON with a JSON 400', async () => {
     const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json').send('{"title": ');
     expect(res.status).toBe(400);

@@ -11,7 +11,20 @@ export function createApp({ db } = {}) {
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
 
-  app.post('/api/ideas', express.json({ limit: '10kb' }), (req, res) => {
+  // The 10 kb cap applies to every body, whatever its Content-Type: JSON is
+  // parsed, anything else is read (to enforce the cap) and then discarded.
+  const isJson = (req) => Boolean(req.is('application/json'));
+  const bodyLimit = '10kb';
+  const readBody = [
+    express.json({ limit: bodyLimit, type: isJson }),
+    express.raw({ limit: bodyLimit, type: (req) => !isJson(req) }),
+    (req, res, next) => {
+      if (Buffer.isBuffer(req.body)) req.body = {};
+      next();
+    },
+  ];
+
+  app.post('/api/ideas', readBody, (req, res) => {
     const { title, description, errors } = validateIdea(req.body);
     if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
     const created_at = new Date().toISOString();
@@ -33,6 +46,7 @@ export function createApp({ db } = {}) {
   app.use((err, req, res, next) => {
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That post is too large.' });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request body is not valid JSON.' });
+    if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'The request could not be read.' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong.' });
   });
