@@ -5,11 +5,24 @@ import path from 'node:path';
 
 export const DEFAULT_DATABASE_PATH = 'data/ideas.db';
 
-// Full Unicode case fold for emails. SQLite's NOCASE and lower() only fold
-// ASCII, so uniqueness is enforced by an index on this function instead.
+// Unicode full case folding (CaseFolding.txt, status C+F) of one code point.
+// Lower, upper, lower again yields the fold for every code point except the
+// dotless i (which folds to itself, not to i) and Cherokee (which folds to
+// its capitals). Mapping one code point at a time keeps it context-free, so
+// a final sigma folds like any other sigma.
+function foldCodePoint(c) {
+  if (c === '\u0131') return c;
+  if (/\p{Script=Cherokee}/u.test(c)) return c.toUpperCase();
+  return c.toLowerCase().toUpperCase().toLowerCase();
+}
+
+// Canonical caseless form of an email: NFD, full case fold, then NFC, so
+// emails that differ only by letter case in any alphabet fold the same while
+// distinct letters (such as dotless i and i) stay apart. SQLite's NOCASE and
+// lower() only fold ASCII, so uniqueness is enforced by an index on this.
 export function foldEmail(email) {
   if (typeof email !== 'string') return email;
-  return email.normalize('NFC').toUpperCase().toLowerCase().replace(/\u03c2/g, '\u03c3').normalize('NFC');
+  return Array.from(email.normalize('NFD'), foldCodePoint).join('').normalize('NFC');
 }
 
 export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH) {
