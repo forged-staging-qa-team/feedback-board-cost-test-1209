@@ -1211,6 +1211,162 @@ describe('voting on idea cards', () => {
       expect(voteButton(0).disabled).toBe(false);
     });
 
+    // Finding 6 (try 2): a refresh after an account change, or an older first
+    // list, must not replace the state of a card whose vote fails.
+    describe('a failed vote keeps the earlier state through list answers (finding 6)', () => {
+      const posted = { ...idea(7, 0), created_at: '2021-01-01T00:00:00.000Z' };
+      async function setup({ me = null, refreshes }) {
+        const dom = new JSDOM(html);
+        doc = dom.window.document;
+        const first = deferred();
+        let answerVote;
+        let gets = 0;
+        fetchMock = vi.fn((url, init) => {
+          if (url === '/api/me') return Promise.resolve(json(200, { email: me }));
+          if (url === '/api/signin') return Promise.resolve(json(200, { email: 'me@example.com' }));
+          if (url === '/api/ideas' && init?.method === 'POST') return Promise.resolve(json(201, posted));
+          if (url === '/api/ideas') {
+            gets += 1;
+            return gets === 1 ? first.promise : Promise.resolve(refreshes(gets));
+          }
+          if (/\/vote$/.test(url)) return new Promise((resolve, reject) => { answerVote = (status, body) => (status === 0 ? reject(new Error('offline')) : resolve(json(status, body))); });
+          return Promise.resolve(json(500, {}));
+        });
+        initIdeaForm(doc, fetchMock);
+        const bar = initAccountBar(doc, fetchMock);
+        const loaded = initIdeaList(doc, fetchMock);
+        await bar.ready;
+        return { first, loaded, answer: (...a) => answerVote(...a) };
+      }
+      const alertText = () => cards()[0].querySelector('.vote-error').textContent;
+
+      it.each([['500', 500], ['401', 401], ['403', 403], ['a network error', 0]])(
+        'an account change while loading: the refresh and the stale first list cannot change a card whose vote then fails with %s', async (_, status) => {
+          const { first, loaded, answer } = await setup({ refreshes: (n) => json(200, n === 2 ? [] : [{ ...posted, votes: 5, voted: true }]) });
+          signIn();
+          await tick();
+          await tick();
+          postIdea();
+          await tick();
+          const card = cards()[0];
+          click(voteButton(0));
+          first.resolve(json(200, [{ ...posted, votes: 5, voted: true }]));
+          await loaded;
+          await tick();
+          expect(totals()).toEqual(['0 votes']);
+          answer(status, {});
+          await tick();
+          await tick();
+          expect(cards()[0]).toBe(card);
+          expect(totals()).toEqual(['0 votes']);
+          expect(pressed()).toEqual(['false']);
+          if (status === 401) expect($('account-message').textContent).toBe('Sign in to vote.');
+          else expect(alertText()).toBe("Couldn't save your vote. Please try again.");
+        });
+
+      it('an older first list arriving after a vote already failed does not replace the card, and the next click reloads first', async () => {
+        const { first, loaded, answer } = await setup({ me: 'me@example.com', refreshes: () => json(200, [{ ...posted, votes: 2, voted: true }]) });
+        postIdea();
+        await tick();
+        click(voteButton(0));
+        answer(500, {});
+        await tick();
+        await tick();
+        expect(alertText()).toBe("Couldn't save your vote. Please try again.");
+        first.resolve(json(200, [{ ...posted, votes: 5, voted: true }]));
+        await loaded;
+        expect(totals()).toEqual(['0 votes']);
+        expect(pressed()).toEqual(['false']);
+        expect(voteButton(0).disabled).toBe(false);
+        // The state is unconfirmed, so a click loads it before voting; the vote is already there, so nothing is sent.
+        click(voteButton(0));
+        await tick();
+        await tick();
+        expect(totals()).toEqual(['2 votes']);
+        expect(pressed()).toEqual(['true']);
+        expect(voteCalls()).toHaveLength(1);
+      });
+
+      it('a vote that succeeds is not undone by a first list sent before it', async () => {
+        const { first, loaded, answer } = await setup({ me: 'me@example.com', refreshes: () => json(200, []) });
+        postIdea();
+        await tick();
+        click(voteButton(0));
+        answer(200, { votes: 1, voted: true });
+        await tick();
+        await tick();
+        first.resolve(json(200, [{ ...posted, votes: 0, voted: false }]));
+        await loaded;
+        expect(totals()).toEqual(['1 vote']);
+        expect(pressed()).toEqual(['true']);
+      });
+    });
+
+    // Finding 7: a first list sent under an earlier account must not show that
+    // account's pressed votes to the current account.
+    describe('a first list from an earlier account shows no pressed votes (finding 7)', () => {
+      async function setup({ recovery }) {
+        const dom = new JSDOM(html);
+        doc = dom.window.document;
+        const first = deferred();
+        let gets = 0;
+        let me = 'a@example.com';
+        fetchMock = vi.fn((url) => {
+          if (url === '/api/me') return Promise.resolve(json(200, { email: me }));
+          if (url === '/api/signout') { me = null; return Promise.resolve({ status: 204, json: () => Promise.resolve(null) }); }
+          if (url === '/api/signin') { me = 'b@example.com'; return Promise.resolve(json(200, { email: me })); }
+          if (url === '/api/ideas') {
+            gets += 1;
+            if (gets === 1) return first.promise;
+            return Promise.resolve(recovery(gets));
+          }
+          return Promise.resolve(json(500, {}));
+        });
+        initIdeaForm(doc, fetchMock);
+        const bar = initAccountBar(doc, fetchMock);
+        const loaded = initIdeaList(doc, fetchMock);
+        await bar.ready;
+        click($('sign-out-button'));
+        await tick();
+        signIn();
+        await tick();
+        return { first, loaded };
+      }
+
+      it.each([
+        ['a failed recovery refresh (5xx)', () => json(500, {})],
+        ['a network error on recovery', () => Promise.reject(new Error('offline'))],
+        ['a malformed recovery body', () => json(200, { nope: true })],
+      ])('with %s, account B sees none of account A\'s pressed votes', async (_, recovery) => {
+        const { first, loaded } = await setup({ recovery: (n) => (n === 2 ? json(200, []) : recovery()) });
+        first.resolve(json(200, [idea(2, 3, true), idea(1, 1, false)]));
+        await loaded;
+        await tick();
+        await tick();
+        expect(totals()).toEqual(['3 votes', '1 vote']);
+        expect(pressed()).toEqual(['false', 'false']);
+      });
+
+      it('with a successful recovery, account B sees its own votes', async () => {
+        const { first, loaded } = await setup({ recovery: (n) => json(200, n === 2 ? [] : [idea(2, 3, false), idea(1, 1, true)]) });
+        first.resolve(json(200, [idea(2, 3, true), idea(1, 1, false)]));
+        await loaded;
+        await tick();
+        await tick();
+        expect(pressed()).toEqual(['false', 'true']);
+      });
+
+      it('without an account change the first list still shows the pressed votes', async () => {
+        const dom = new JSDOM(html);
+        doc = dom.window.document;
+        fetchMock = vi.fn((url) => Promise.resolve(url === '/api/me' ? json(200, { email: 'a@example.com' }) : json(200, [idea(2, 3, true), idea(1, 1, false)])));
+        initIdeaForm(doc, fetchMock);
+        const bar = initAccountBar(doc, fetchMock);
+        await Promise.all([initIdeaList(doc, fetchMock), bar.ready]);
+        expect(pressed()).toEqual(['true', 'false']);
+      });
+    });
+
     // Finding 3: no vote is sent while the new account's state is unknown.
     it('a returning voter cannot vote while the sign-in refresh is pending, then sees the vote as pressed', async () => {
       await start({ ideas: [idea(1, 2), idea(2, 1)], vote: () => Promise.resolve(json(200, { votes: 2, voted: true })) });
