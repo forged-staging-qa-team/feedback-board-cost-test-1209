@@ -348,6 +348,10 @@ function loadList(doc, sort) {
     // it misses is placed by its date among the rest. A card from before this
     // load that the answer no longer lists is removed.
     const current = [...list.children];
+    // Moving a card detaches it, which drops keyboard focus from a control
+    // inside it. The control focused when the answer arrives gets focus back
+    // if its card is still listed; focus anywhere else is left alone.
+    const focused = list.contains(doc.activeElement) ? doc.activeElement : null;
     const kept = new Set();
     const shown = ideas.map((idea) => {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
@@ -360,6 +364,7 @@ function loadList(doc, sort) {
     for (const item of current) {
       if (!kept.has(item) && !before.has(item)) insertInOrder(list, item);
     }
+    if (focused && list.contains(focused) && doc.activeElement !== focused) focused.focus({ preventScroll: true });
     finish('ready');
   })();
 }
