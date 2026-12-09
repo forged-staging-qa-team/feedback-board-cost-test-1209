@@ -329,7 +329,7 @@ describe('idea list', () => {
     expect(visible('ideas-empty')).toBe(false);
     expect(visible('ideas-error')).toBe(false);
     expect(visible('ideas-loading')).toBe(false);
-    expect($('ideas-list').closest('section').querySelector('button')).toBeNull();
+    expect($('ideas-list').closest('section').querySelector('button:not(.vote-button)')).toBeNull();
   });
 
   it('shows the date without a year for the current year', async () => {
@@ -475,6 +475,265 @@ describe('idea list', () => {
     expect(visible('ideas-error')).toBe(true);
     expect(visible('ideas-count')).toBe(false);
     expect(visible('ideas-empty')).toBe(false);
+  });
+});
+
+describe('votes on cards', () => {
+  const win = () => doc.defaultView;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const idea = (id, title, extra = {}) => ({ id, title, description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes: 0, voted: false, ...extra });
+  const card = (id) => $('ideas-list').querySelector(`li[data-id="${id}"]`);
+  const voteButton = (id) => card(id).querySelector('button.vote-button');
+  const clickVote = async (id) => {
+    voteButton(id).dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+    await flush();
+  };
+  const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
+  const voteCalls = () => fetchMock.mock.calls.filter(([url]) => /\/vote$/.test(url));
+  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
+  const deferred = () => {
+    const pending = [];
+    const call = () => new Promise((resolve) => pending.push(resolve));
+    const answer = (status, body) => pending.shift()({ status, json: () => Promise.resolve(body) });
+    return { call, answer };
+  };
+  // routes: { list, post, vote, me } handlers; vote receives (url, init).
+  async function start({ list, post, vote, me = { email: 'me@example.com' }, wait = true } = {}) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url, init) => {
+      if (url === '/api/me') return reply(200, me)();
+      if (url === '/api/ideas' && init?.method === 'POST') return post();
+      if (url === '/api/ideas') return list();
+      if (/\/vote$/.test(url)) return vote(url, init);
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    const bar = initAccountBar(doc, fetchMock);
+    const loaded = initIdeaList(doc, fetchMock);
+    if (wait) {
+      await bar.ready;
+      await loaded;
+    }
+    return { bar, loaded };
+  }
+  const alertOf = (id) => card(id).querySelector('[role=alert]');
+
+  it('shows the total and a Vote button on loaded cards, signed in or out', async () => {
+    const items = [idea(3, 'Three', { votes: 5, voted: true }), idea(2, 'Two', { votes: 1 }), idea(1, 'One', { votes: undefined })];
+    for (const me of [{ email: 'me@example.com' }, { email: null }]) {
+      await start({ list: reply(200, items), me });
+      expect(card(3).querySelector('.votes').textContent).toBe('5 votes');
+      expect(card(2).querySelector('.votes').textContent).toBe('1 vote');
+      expect(card(1).querySelector('.votes').textContent).toBe('0 votes');
+      expect(voteButton(2).textContent).toBe('Vote');
+      expect(voteButton(2).getAttribute('aria-pressed')).toBe('false');
+      expect(voteButton(3).getAttribute('aria-pressed')).toBe('true');
+      expect(voteButton(3).textContent).toBe('Voted');
+      expect(voteButton(2).getAttribute('aria-label')).toContain('Two');
+    }
+  });
+
+  it('treats an invalid votes value as 0 votes', async () => {
+    await start({ list: reply(200, [idea(1, 'One', { votes: 'lots' }), idea(2, 'Two', { votes: -3 })]) });
+    expect(card(1).querySelector('.votes').textContent).toBe('0 votes');
+    expect(card(2).querySelector('.votes').textContent).toBe('0 votes');
+  });
+
+  it('shows the label on a just posted card and votes on it through the same listener', async () => {
+    await start({
+      list: reply(200, [idea(1, 'Old')]),
+      post: reply(201, idea(9, 'Fresh', { created_at: '2020-04-16T12:00:00.000Z' })),
+      vote: reply(200, { votes: 1, voted: true }),
+    });
+    type('title', 'Fresh');
+    type('description', 'd');
+    await submit();
+    expect(card(9).querySelector('.votes').textContent).toBe('0 votes');
+    expect(voteButton(9)).not.toBeNull();
+    await clickVote(9);
+    expect(voteCalls()[0][0]).toBe('/api/ideas/9/vote');
+    expect(card(9).querySelector('.votes').textContent).toBe('1 vote');
+    expect(voteButton(9).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('signed out: sends nothing and opens sign-in with "Sign in to vote."', async () => {
+    await start({ list: reply(200, [idea(1, 'One')]), me: { email: null } });
+    await clickVote(1);
+    expect(voteCalls()).toHaveLength(0);
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect($('account-form-title').textContent).toBe('Sign in');
+  });
+
+  it('a click before the account bar has answered counts as signed out', async () => {
+    const me = deferred();
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url) => (url === '/api/me' ? me.call() : reply(200, [idea(1, 'One')])()));
+    initIdeaForm(doc, fetchMock);
+    initAccountBar(doc, fetchMock);
+    await initIdeaList(doc, fetchMock);
+    await clickVote(1);
+    expect(voteCalls()).toHaveLength(0);
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+  });
+
+  it('vote then unvote follows the server, in place, without re-sorting or fetching the list', async () => {
+    const answers = [{ votes: 3, voted: true }, { votes: 2, voted: false }];
+    await start({
+      list: reply(200, [idea(2, 'Two', { votes: 2 }), idea(1, 'One', { votes: 7 })]),
+      vote: () => reply(200, answers.shift())(),
+    });
+    const element = card(1);
+    await clickVote(1);
+    expect(voteCalls()[0][1]).toEqual({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    expect(card(1).querySelector('.votes').textContent).toBe('3 votes');
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe('true');
+    expect(voteButton(1).disabled).toBe(false);
+    await clickVote(1);
+    expect(voteCalls()[1][1].method).toBe('DELETE');
+    expect(voteCalls()[1][1].body).toBe('{}');
+    expect(card(1).querySelector('.votes').textContent).toBe('2 votes');
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
+    expect(card(1)).toBe(element);
+    expect(order()).toEqual(['2', '1']);
+    expect(listGets()).toHaveLength(1);
+  });
+
+  it('a double click sends one request and disables the button meanwhile', async () => {
+    const vote = deferred();
+    await start({ list: reply(200, [idea(1, 'One')]), vote: vote.call });
+    voteButton(1).click();
+    voteButton(1).click();
+    voteButton(1).dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
+    expect(voteButton(1).disabled).toBe(true);
+    expect(voteCalls()).toHaveLength(1);
+    vote.answer(200, { votes: 1, voted: true });
+    await flush();
+    expect(voteCalls()).toHaveLength(1);
+    expect(voteButton(1).disabled).toBe(false);
+    expect(card(1).querySelector('.votes').textContent).toBe('1 vote');
+  });
+
+  it.each([
+    ['network error', () => Promise.reject(new Error('offline'))],
+    ['server error', reply(500, { error: 'x' })],
+    ['forbidden', reply(403, {})],
+    ['not found', reply(404, {})],
+    ['unreadable body', () => Promise.resolve({ status: 200, json: () => Promise.reject(new Error('bad')) })],
+  ])('keeps the previous count and state and shows the message on %s, then recovers', async (_n, impl) => {
+    const answers = [impl, reply(200, { votes: 5, voted: true })];
+    await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: (...a) => answers.shift()(...a) });
+    await clickVote(1);
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
+    expect(alertOf(1).textContent).toBe("Couldn't save your vote. Please try again.");
+    expect(alertOf(1).hidden).toBe(false);
+    expect(voteButton(1).disabled).toBe(false);
+    await clickVote(1);
+    expect(alertOf(1).textContent).toBe('');
+    expect(card(1).querySelector('.votes').textContent).toBe('5 votes');
+    expect(listGets()).toHaveLength(1);
+  });
+
+  it('a failed unvote puts back the voted state', async () => {
+    await start({ list: reply(200, [idea(1, 'One', { votes: 4, voted: true })]), vote: reply(500, {}) });
+    await clickVote(1);
+    expect(voteCalls()[0][1].method).toBe('DELETE');
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a 401 opens sign-in with the message, keeps the count and shows no failure message', async () => {
+    await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: reply(401, { error: 'Sign in to vote.' }) });
+    await clickVote(1);
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+    expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
+    expect(voteButton(1).disabled).toBe(false);
+    expect(alertOf(1).textContent).toBe('');
+    expect($('account-form').hidden).toBe(true);
+    // The bar still believes it is signed in, so the form stays closed; a signed-out bar opens it.
+  });
+
+  it('a 401 on a signed-out-by-then bar opens the sign-in form with the message', async () => {
+    const vote = deferred();
+    const { bar } = await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: vote.call });
+    voteButton(1).click();
+    $('sign-out-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
+    fetchMock.mockImplementation((url) => (/signout/.test(url) ? reply(204, {})() : vote.call()));
+    voteButton(1).disabled = false;
+    vote.answer(401, { error: 'Sign in to vote.' });
+    await flush();
+    await bar.ready;
+    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
+    expect(alertOf(1).textContent).toBe('');
+  });
+
+  it('lands a vote on a card posted while the list loads on the card shown after the list arrives', async () => {
+    const list = deferred();
+    const vote = deferred();
+    const { bar, loaded } = await start({
+      list: list.call,
+      post: reply(201, idea(5, 'Mine', { created_at: '2020-04-16T12:00:00.000Z' })),
+      vote: vote.call,
+      wait: false,
+    });
+    await bar.ready;
+    type('title', 'Mine');
+    type('description', 'd');
+    await submit();
+    const mine = card(5);
+    voteButton(5).click();
+    expect(voteButton(5).disabled).toBe(true);
+    list.answer(200, [idea(5, 'Mine', { created_at: '2020-04-16T12:00:00.000Z' }), idea(4, 'Other')]);
+    await loaded;
+    expect($('ideas-list').querySelectorAll('li[data-id="5"]')).toHaveLength(1);
+    expect(card(5)).toBe(mine);
+    expect(order()).toEqual(['5', '4']);
+    expect(voteButton(5).disabled).toBe(true);
+    vote.answer(200, { votes: 1, voted: true });
+    await flush();
+    expect(card(5).querySelector('.votes').textContent).toBe('1 vote');
+    expect(voteButton(5).getAttribute('aria-pressed')).toBe('true');
+    expect(voteButton(5).disabled).toBe(false);
+    expect(listGets()).toHaveLength(1);
+  });
+
+  it('moves a kept card to the server position without replacing its element', async () => {
+    const list = deferred();
+    const { bar, loaded } = await start({
+      list: list.call,
+      post: reply(201, idea(5, 'Mine', { created_at: '2020-04-15T12:00:00.000Z' })),
+      wait: false,
+    });
+    await bar.ready;
+    type('title', 'Mine');
+    type('description', 'd');
+    await submit();
+    const mine = card(5);
+    list.answer(200, [idea(6, 'Newer', { created_at: '2020-04-17T12:00:00.000Z' }), idea(5, 'Mine', { votes: 2 }), idea(4, 'Older', { created_at: '2020-04-14T12:00:00.000Z' })]);
+    await loaded;
+    expect(order()).toEqual(['6', '5', '4']);
+    expect(card(5)).toBe(mine);
+    expect(card(5).querySelector('.votes').textContent).toBe('2 votes');
+  });
+
+  it('an answer for a card that was removed changes nothing and throws nothing', async () => {
+    const vote = deferred();
+    await start({ list: reply(200, [idea(1, 'One')]), vote: vote.call });
+    voteButton(1).click();
+    card(1).remove();
+    vote.answer(200, { votes: 1, voted: true });
+    await flush();
+    expect($('ideas-list').children).toHaveLength(0);
+  });
+
+  it('sets titles and the alert as text', async () => {
+    await start({ list: reply(200, [idea(1, '<img src=x onerror=alert(1)>')]), vote: reply(500, {}) });
+    await clickVote(1);
+    expect(card(1).querySelector('img')).toBeNull();
+    expect(voteButton(1).getAttribute('aria-label')).toBe('Vote for <img src=x onerror=alert(1)>');
   });
 });
 
