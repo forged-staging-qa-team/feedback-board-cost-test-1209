@@ -11,7 +11,8 @@ import {
   deleteSession,
   hashPassword,
   readSessionCookie,
-  sameOriginGuard,
+  requireJson,
+  requireSameOrigin,
   sessionCookie,
   verifyPassword,
 } from './auth.js';
@@ -20,9 +21,10 @@ const BODY_LIMIT = 10 * 1024;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status, expose: true });
 
-// Reads the raw request body, refusing it with 413 as soon as more than
-// `limit` bytes arrive (or Content-Length says they will), then decodes it.
-// Only JSON bodies are kept; anything else is discarded as an empty object.
+// Reads the raw request body into req.rawBody, refusing it with 413 as soon
+// as more than `limit` bytes arrive (or Content-Length says they will). It
+// does not look at the content type, charset or encoding: decodeJsonBody does
+// that afterwards, so checks that must win over decoding errors can run between.
 function readCappedBody(req, limit, next) {
   let settled = false;
   const finish = (err, body) => {
@@ -35,7 +37,7 @@ function readCappedBody(req, limit, next) {
       req.resume(); // drain whatever is left so the response can be sent
       return next(err);
     }
-    req.body = body;
+    req.rawBody = body;
     next();
   };
 
@@ -50,15 +52,22 @@ function readCappedBody(req, limit, next) {
     chunks.push(chunk);
   }
   function onEnd() {
-    try {
-      finish(null, decodeBody(req, Buffer.concat(chunks), limit));
-    } catch (err) {
-      finish(err);
-    }
+    finish(null, Buffer.concat(chunks));
   }
   req.on('data', onData);
   req.on('end', onEnd);
   req.on('error', (err) => finish(httpError(400, err.message)));
+}
+
+// Decodes req.rawBody into req.body. Only JSON bodies are kept; anything else
+// is discarded as an empty object.
+function decodeJsonBody(req, limit, next) {
+  try {
+    req.body = decodeBody(req, req.rawBody ?? Buffer.alloc(0), limit);
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 function decodeBody(req, raw, limit) {
@@ -116,7 +125,9 @@ export function createApp({ db } = {}) {
   // The 10 kb cap applies to the bytes as they arrive, whatever the
   // Content-Type, charset or Content-Encoding: the body is measured before
   // anything is checked or decompressed, and decompressed output is capped too.
-  const readBody = (req, res, next) => readCappedBody(req, BODY_LIMIT, next);
+  const measureBody = (req, res, next) => readCappedBody(req, BODY_LIMIT, next);
+  const decodeJson = (req, res, next) => decodeJsonBody(req, BODY_LIMIT, next);
+  const readBody = [measureBody, decodeJson];
   app.post('/api/ideas', readBody, (req, res) => {
     const { title, description, errors } = validateIdea(req.body);
     if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
@@ -125,9 +136,11 @@ export function createApp({ db } = {}) {
     res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at });
   });
 
-  // Account routes. The body is measured before the origin and type checks so
-  // an oversized body gets 413 whatever its content type.
-  const accountPost = [readBody, sameOriginGuard];
+  // Account routes. The body is measured first, so an oversized body gets 413
+  // whatever its origin or content type. Then the origin check (403) and the
+  // JSON check (415) run before the body is decoded, so a cross-origin request
+  // is refused with 403 whatever its charset, encoding or JSON syntax.
+  const accountPost = [measureBody, requireSameOrigin, requireJson, decodeJson];
   const startSession = (res, status, userId, email) => {
     const { token } = createSession(db, userId);
     res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email });
