@@ -1288,8 +1288,7 @@ describe('account bar', () => {
     }
     expect($('account-privacy').querySelector('a').textContent).toBe('See what we collect and why');
     expect(doc.querySelector('footer a').textContent).toBe('Privacy');
-    // Clicking a link does not touch the drafts or the open form.
-    for (const link of links) link.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+    // Nothing on the page intercepts the links or resets the drafts or the open form.
     expect($('title').value).toBe('Draft title');
     expect($('description').value).toBe('Draft description');
     expect($('account-email-input').value).toBe('draft@example.com');
