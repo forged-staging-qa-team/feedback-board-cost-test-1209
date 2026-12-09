@@ -1,4 +1,4 @@
-import { TITLE_MAX, DESCRIPTION_MAX, countChars, validateIdea } from './validate.js';
+import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
@@ -65,7 +65,21 @@ export function initIdeaForm(doc, fetchImpl) {
     list.prepend(item);
   }
 
+  // The page refuses whatever its counter shows as over the limit, even when
+  // the server would trim the extra whitespace away, so what the visitor sees
+  // and what can be sent always agree.
+  function validate(values) {
+    const { errors } = validateIdea(values);
+    for (const part of parts) {
+      if (!errors[part.name] && countChars(values[part.name]) > part.max) {
+        errors[part.name] = tooLongMessage(part.name, part.max);
+      }
+    }
+    return errors;
+  }
+
   for (const part of parts) {
+    updateCounter(part);
     part.input.addEventListener('input', () => {
       updateCounter(part);
       if (!part.error.hidden) setError(part, undefined);
@@ -77,10 +91,13 @@ export function initIdeaForm(doc, fetchImpl) {
     if (button.disabled) return;
     setStatus('');
     const values = Object.fromEntries(parts.map((p) => [p.name, p.input.value]));
-    const { errors } = validateIdea(values);
+    const errors = validate(values);
     showErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
+    // Fields the visitor changed while the request was pending hold a new
+    // draft: the response must neither clear them nor mark them invalid.
+    const unchanged = () => parts.filter((p) => p.input.value === values[p.name]);
     button.disabled = true;
     button.textContent = 'Posting…';
     try {
@@ -91,7 +108,7 @@ export function initIdeaForm(doc, fetchImpl) {
       });
       if (response.status === 201) {
         const idea = await response.json();
-        for (const part of parts) {
+        for (const part of unchanged()) {
           part.input.value = '';
           updateCounter(part);
           setError(part, undefined);
@@ -100,8 +117,17 @@ export function initIdeaForm(doc, fetchImpl) {
       } else if (response.status === 400) {
         const body = await response.json().catch(() => ({}));
         const serverErrors = body && typeof body.errors === 'object' && body.errors ? body.errors : {};
-        if (Object.keys(serverErrors).length > 0) showErrors(serverErrors);
-        else setStatus(GENERIC_ERROR);
+        const current = unchanged();
+        const relevant = Object.fromEntries(current
+          .filter((p) => typeof serverErrors[p.name] === 'string' && serverErrors[p.name])
+          .map((p) => [p.name, serverErrors[p.name]]));
+        if (Object.keys(relevant).length > 0) {
+          for (const part of current) setError(part, relevant[part.name]);
+          const first = current.find((p) => relevant[p.name]);
+          if (first) first.input.focus();
+        } else if (Object.keys(serverErrors).length === 0) {
+          setStatus(GENERIC_ERROR);
+        }
       } else {
         setStatus(GENERIC_ERROR);
       }

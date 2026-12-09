@@ -81,6 +81,64 @@ describe('idea form', () => {
   });
 });
 
+describe('limits shown and enforced on the page', () => {
+  it('leaves the counters to the script instead of copying the limits into the page', () => {
+    const d = new JSDOM(html).window.document;
+    expect(d.getElementById('title-count').textContent).toBe('');
+    expect(d.getElementById('description-count').textContent).toBe('');
+  });
+
+  it('starts the counters from the shared limits, whatever they are', async () => {
+    vi.resetModules();
+    vi.doMock('../public/validate.js', async (importOriginal) => ({
+      ...(await importOriginal()), TITLE_MAX: 80, DESCRIPTION_MAX: 400,
+    }));
+    try {
+      const { initIdeaForm: init } = await import('../public/app.js');
+      const d = new JSDOM(html).window.document;
+      init(d, vi.fn());
+      expect(d.getElementById('title-count').textContent).toBe('0 / 80');
+      expect(d.getElementById('description-count').textContent).toBe('0 / 400');
+    } finally {
+      vi.doUnmock('../public/validate.js');
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    ['title with a trailing space', 'title', 'a'.repeat(TITLE_MAX) + ' ', 'Keep the title to'],
+    ['title with leading spaces', 'title', '  ' + 'a'.repeat(TITLE_MAX - 1), 'Keep the title to'],
+    ['description with a trailing newline', 'description', 'd'.repeat(DESCRIPTION_MAX) + '\n', 'Keep the description to'],
+    ['description with a trailing emoji', 'description', 'd'.repeat(DESCRIPTION_MAX) + '😀', 'Keep the description to'],
+  ])('refuses a %s that the counter shows as over the limit', async (_n, field, value, message) => {
+    setup(reply(201, { title: 't', description: 'd' }));
+    type('title', 'Title');
+    type('description', 'Description');
+    type(field, value);
+    const max = field === 'title' ? TITLE_MAX : DESCRIPTION_MAX;
+    expect($(`${field}-count`).textContent).toBe(`${max + 1} / ${max}`);
+    expect($(`${field}-count`).classList.contains('over')).toBe(true);
+    await submit();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect($(`${field}-error`).textContent).toContain(message);
+    expect($(field).getAttribute('aria-invalid')).toBe('true');
+    expect($(field).value).toBe(value);
+  });
+
+  it.each([
+    ['exactly at both limits', 'a'.repeat(TITLE_MAX), 'd'.repeat(DESCRIPTION_MAX)],
+    ['at the limit including spaces', ' ' + 'a'.repeat(TITLE_MAX - 2) + ' ', 'd'.repeat(DESCRIPTION_MAX - 1) + '\n'],
+  ])('sends text %s', async (_n, title, description) => {
+    setup(reply(201, { title: 't', description: 'd' }));
+    type('title', title);
+    type('description', description);
+    expect($('title-count').classList.contains('over')).toBe(false);
+    await submit();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title, description });
+  });
+});
+
 describe('posting', () => {
   it('disables the button while posting, then clears the fields and lists the idea as text', async () => {
     let resolve;
