@@ -62,12 +62,19 @@ export function addressKey(ip) {
 // table is full and a new key arrives. If the table is still full of active
 // keys, the new key's attempt is allowed without being tracked (nobody is
 // refused or evicted), and one warning is logged per window while that lasts.
+//
+// Retention rule: a key is forgotten `windowMs` after its last recorded
+// attempt, even if it is never seen again. `schedule(fn, ms)` runs fn once
+// after ms (createApp passes an unref'd timer); one call is pending at a time,
+// for the key at the front of the table, which expires first. Reading `size`
+// or `count` also drops expired keys, so no expired key is ever reported.
 export function createAttemptLimiter({
   limit = ATTEMPT_LIMIT,
   windowMs = ATTEMPT_WINDOW_MS,
   maxAddresses = MAX_TRACKED_ADDRESSES,
   now = () => performance.now(),
   warn = (message) => console.warn(message),
+  schedule = null,
 } = {}) {
   // key -> ascending attempt times. The Map is kept in order of each key's
   // latest recorded attempt (a key is re-inserted whenever it records one),
@@ -86,8 +93,25 @@ export function createAttemptLimiter({
     }
   }
 
+  // One pending expiry call at a time, timed for the front key. A front key
+  // that is hit again moves to the back, so the new front expires no sooner:
+  // a call that finds nothing expired just schedules the next one.
+  let expiryPending = false;
+  function scheduleExpiry() {
+    if (!schedule || expiryPending || table.size === 0) return;
+    const [times] = table.values();
+    const delay = Math.max(0, times[times.length - 1] + windowMs - now());
+    expiryPending = true;
+    schedule(() => {
+      expiryPending = false;
+      dropExpiredFront(now());
+      scheduleExpiry();
+    }, Math.ceil(delay));
+  }
+
   function hit(key) {
     const at = now();
+    dropExpiredFront(at);
     let times = table.get(key);
     if (times) {
       while (times.length > 0 && expired(times[0], at)) times.shift();
@@ -105,10 +129,10 @@ export function createAttemptLimiter({
       times.push(at);
       table.delete(key);
       table.set(key, times);
+      scheduleExpiry();
       return { allowed: true, tracked: true };
     }
 
-    if (table.size >= maxAddresses) dropExpiredFront(at);
     if (table.size >= maxAddresses) {
       if (lastWarnedAt === null || at - lastWarnedAt >= windowMs) {
         lastWarnedAt = at;
@@ -117,17 +141,24 @@ export function createAttemptLimiter({
       return { allowed: true, tracked: false };
     }
     table.set(key, [at]);
+    scheduleExpiry();
     return { allowed: true, tracked: true };
   }
 
   return {
     hit,
     get size() {
+      dropExpiredFront(now());
       return table.size;
+    },
+    // Tracked keys as they are, without dropping expired ones (for tests).
+    keys() {
+      return table.keys();
     },
     // Recorded attempts still in the window for a key (for tests).
     count(key) {
       const at = now();
+      dropExpiredFront(at);
       return (table.get(key) ?? []).filter((time) => !expired(time, at)).length;
     },
   };
