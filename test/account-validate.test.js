@@ -33,6 +33,17 @@ describe('validateAccount', () => {
       expect(validateAccount({ email: e, password: p }).errors.email).toBeTruthy();
     expect(validateAccount({ email: `${'a'.repeat(248)}@b.co`, password: p }).errors.email).toBeUndefined();
   });
+  it('refuses emails with lone surrogates or control characters', () => {
+    const p = 'password1';
+    const msg = 'Enter an email like name@example.com.';
+    for (const e of ['a\ud800@example.com', 'a\udc00@example.com', 'a\u0000x@example.com', 'a\tx@example.com', 'a\u007fx@example.com', 'a\u0085x@example.com', 'a\u001fx@example.com', 'ax@exam\u0000ple.com'])
+      expect(validateAccount({ email: e, password: p }).errors.email).toBe(msg);
+  });
+  it('accepts non-ASCII and emoji emails that are well-formed', () => {
+    const p = 'password1';
+    for (const e of ['zoë@example.com', 'a😀@example.com', '用户@example.com'])
+      expect(validateAccount({ email: e, password: p }).errors.email).toBeUndefined();
+  });
   it('treats missing input as blank', () => {
     const r = validateAccount(undefined);
     expect(r.errors.email).toBeTruthy();
