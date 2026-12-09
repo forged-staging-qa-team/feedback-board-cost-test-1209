@@ -305,9 +305,12 @@ describe('GET /api/ideas', () => {
     expect(typeof res.body.error).toBe('string');
     expect(Array.isArray(res.body)).toBe(false);
   });
-  it('returns all 150', async () => {
+  it.each(['', '?sort=votes', '?sort=new'])('returns all 150 for %s', async (q) => {
     for (let i = 0; i < 150; i++) ins(`t${i}`, `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`);
-    expect((await request(app).get('/api/ideas')).body).toHaveLength(150);
+    const res = await request(app).get(`/api/ideas${q}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(150);
+    expect(new Set(res.body.map((i) => i.id)).size).toBe(150);
   });
   it('shows a posted idea at the top', async () => {
     ins('seed', '2020-01-01T00:00:00.000Z');
