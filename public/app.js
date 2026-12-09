@@ -254,8 +254,10 @@ function createVoting(doc, fetchImpl) {
   // Applies a list answer requested at `started` to a card already on the
   // page, unless a vote or refresh answered for that card after the request
   // went out: that answer is newer than the snapshot.
+  // A card with a vote still out is left alone: if the vote fails, the card
+  // must show what it showed before the request.
   function applySnapshot(item, idea, started) {
-    if ((stamps.get(item) ?? 0) > started) return;
+    if (busy.has(item) || (stamps.get(item) ?? 0) > started) return;
     applyIdea(item, idea);
     stamps.set(item, started);
   }
