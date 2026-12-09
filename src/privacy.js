@@ -72,7 +72,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>How long we keep it</h2>
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
-      <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Refused attempts, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
+      <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. An attempt the limit lets through is recorded even if the app then turns it down, for example for a wrong password. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
       <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
     </ul>`);
 
