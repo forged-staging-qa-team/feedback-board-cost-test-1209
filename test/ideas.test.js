@@ -1,0 +1,139 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { openDatabase } from '../src/db.js';
+import { createApp } from '../src/app.js';
+import { TITLE_MAX, DESCRIPTION_MAX, validateIdea } from '../public/validate.js';
+
+let db, app;
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  app = createApp({ db });
+});
+const rows = () => db.prepare('SELECT * FROM ideas ORDER BY id').all();
+const post = (body) => request(app).post('/api/ideas').send(body);
+
+describe('validateIdea', () => {
+  it('exports the caps', () => {
+    expect(TITLE_MAX).toBe(100);
+    expect(DESCRIPTION_MAX).toBe(500);
+  });
+  it('counts code points, so an emoji counts once', () => {
+    expect(validateIdea({ title: '😀'.repeat(100), description: 'd' }).errors).toEqual({});
+    expect(validateIdea({ title: '😀'.repeat(101), description: 'd' }).errors.title).toBeDefined();
+  });
+  it('treats non-string and missing values as blank', () => {
+    expect(validateIdea({ title: 5, description: null }).errors).toEqual({
+      title: 'Add a title.',
+      description: 'Add a description.',
+    });
+    expect(Object.keys(validateIdea(undefined).errors)).toEqual(['title', 'description']);
+  });
+});
+
+describe('POST /api/ideas', () => {
+  it('creates an idea with trimmed values and a server-set time', async () => {
+    const before = Date.now();
+    const res = await post({ title: '  Dark mode ', description: '  Please add it.  ', created_at: '2000-01-01T00:00:00.000Z' });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ title: 'Dark mode', description: 'Please add it.' });
+    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'title']);
+    const t = Date.parse(res.body.created_at);
+    expect(t).toBeGreaterThanOrEqual(before);
+    expect(t).toBeLessThanOrEqual(Date.now());
+    expect(rows()).toEqual([{ id: res.body.id, title: 'Dark mode', description: 'Please add it.', created_at: res.body.created_at }]);
+  });
+
+  it('accepts exactly 100 and 500 characters', async () => {
+    const res = await post({ title: 'a'.repeat(100), description: 'b'.repeat(500) });
+    expect(res.status).toBe(201);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('refuses 101 title and 501 description characters with a message each', async () => {
+    const res = await post({ title: 'a'.repeat(101), description: 'b'.repeat(501) });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      errors: {
+        title: 'Keep the title to 100 characters or fewer.',
+        description: 'Keep the description to 500 characters or fewer.',
+      },
+    });
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('refuses blank and whitespace-only values, naming only failing fields', async () => {
+    const res = await post({ title: '   \n\t ', description: 'ok' });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ errors: { title: 'Add a title.' } });
+    const res2 = await post({ title: 'ok' });
+    expect(res2.body).toEqual({ errors: { description: 'Add a description.' } });
+    const res3 = await post({});
+    expect(res3.body).toEqual({ errors: { title: 'Add a title.', description: 'Add a description.' } });
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('trims before counting', async () => {
+    const res = await post({ title: ` ${'a'.repeat(100)} `, description: `  ${'b'.repeat(500)}  ` });
+    expect(res.status).toBe(201);
+    expect(res.body.title).toHaveLength(100);
+    expect(res.body.description).toHaveLength(500);
+  });
+
+  it('counts an emoji once', async () => {
+    expect((await post({ title: '😀'.repeat(100), description: 'x' })).status).toBe(201);
+    expect((await post({ title: '😀'.repeat(101), description: 'x' })).status).toBe(400);
+  });
+
+  it('ignores extra fields', async () => {
+    const res = await post({ title: 't', description: 'd', name: 'Ann', email: 'a@b.c', id: 99 });
+    expect(res.status).toBe(201);
+    expect(res.body.name).toBeUndefined();
+    expect(res.body.id).not.toBe(99);
+    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'id', 'title']);
+    expect(JSON.stringify(rows())).not.toContain('Ann');
+  });
+
+  it('stores SQL-looking text literally', async () => {
+    const title = "x'); DROP TABLE ideas; --";
+    expect((await post({ title, description: 'd' })).status).toBe(201);
+    expect(rows()[0].title).toBe(title);
+  });
+
+  it('refuses bodies over 10 kb with a JSON 413', async () => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json')
+      .send(JSON.stringify({ title: 't', description: 'd', pad: 'x'.repeat(11 * 1024) }));
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(typeof res.body.error).toBe('string');
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('answers malformed JSON with a JSON 400', async () => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json').send('{"title": ');
+    expect(res.status).toBe(400);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(typeof res.body.error).toBe('string');
+    expect(res.text).not.toContain('<');
+  });
+
+  it('refuses a non-object JSON body', async () => {
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json').send('[1]');
+    expect(res.status).toBe(400);
+    expect(Object.keys(res.body.errors)).toEqual(['title', 'description']);
+  });
+});
+
+describe('edit and delete', () => {
+  it.each(['put', 'patch', 'delete'])('%s leaves the idea unchanged', async (method) => {
+    const { body: idea } = await post({ title: 'Keep', description: 'Me' });
+    for (const url of ['/api/ideas', `/api/ideas/${idea.id}`]) {
+      const res = await request(app)[method](url).send({ title: 'Changed', description: 'Changed' });
+      expect([404, 405]).toContain(res.status);
+    }
+    expect(rows()).toEqual([{ ...idea }]);
+  });
+
+  it('has no GET list route', async () => {
+    expect((await request(app).get('/api/ideas')).status).toBe(404);
+  });
+});
