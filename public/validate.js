@@ -15,10 +15,14 @@ export function wellFormed(value) {
   return value.replace(LONE_SURROGATE, '\uFFFD');
 }
 
+export function tooLongMessage(label, max) {
+  return `Keep the ${label} to ${max} characters or fewer.`;
+}
+
 function check(value, label, max) {
   const text = typeof value === 'string' ? wellFormed(value).trim() : '';
   if (text === '') return { text, error: `Add a ${label}.` };
-  if (countChars(text) > max) return { text, error: `Keep the ${label} to ${max} characters or fewer.` };
+  if (countChars(text) > max) return { text, error: tooLongMessage(label, max) };
   return { text, error: undefined };
 }
 
