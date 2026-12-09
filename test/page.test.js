@@ -1242,7 +1242,7 @@ describe('voting on idea cards', () => {
 
       it.each([['500', 500], ['401', 401], ['403', 403], ['a network error', 0]])(
         'an account change while loading: the refresh and the stale first list cannot change a card whose vote then fails with %s', async (_, status) => {
-          const { first, loaded, answer } = await setup({ refreshes: (n) => json(200, n === 2 ? [] : [{ ...posted, votes: 5, voted: true }]) });
+          const { first, loaded, answer } = await setup({ refreshes: (n) => json(200, n === 2 ? [] : [{ ...posted, votes: 5, voted: false }]) });
           signIn();
           await tick();
           await tick();

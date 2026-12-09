@@ -113,8 +113,16 @@ function createVoting(doc, fetchImpl) {
   // Whether the cards show the current account's votes. False from a sign-in
   // change until a refresh for that account succeeds: a vote sent in between
   // could add a vote the person already has (or remove one they do not).
-  let known = true;
+  let loaded = true;
+  // Cards a list answer could not be applied to because a vote on them was
+  // out or had just failed: their state is unconfirmed until a vote answers
+  // or a later list is applied, so the next click reloads first.
+  const skipped = new Set();
+  const isKnown = () => loaded && skipped.size === 0;
   let refreshing = false;
+  // Cards whose last vote failed: their stamp is newer than any list sent
+  // before the failure, so such a list leaves the card as it was.
+  const failed = new WeakSet();
   // Cards with a vote request out.
   const busy = new WeakSet();
   // Cards whose vote answered 401: the refresh that follows the sign-out
@@ -132,9 +140,25 @@ function createVoting(doc, fetchImpl) {
     for (const item of list.children) syncButton(item);
   }
 
-  function applyIdea(item, idea) {
-    if (keepCount.get(item) === epoch) setPressed(buttonOf(item), idea.voted === true);
-    else setVoteState(item, voteCount(idea.votes), idea.voted === true);
+  // `flags` false applies only the total: the answer's voted flag may belong
+  // to another account.
+  function applyIdea(item, idea, flags = true) {
+    const button = buttonOf(item);
+    const pressed = flags ? idea.voted === true : button.getAttribute('aria-pressed') === 'true';
+    if (keepCount.get(item) === epoch) setPressed(button, pressed);
+    else setVoteState(item, voteCount(idea.votes), pressed);
+  }
+
+  // Whether a list answer sent at `started` must leave this card alone: a
+  // vote on it is out (if it fails, the card must show what it showed before
+  // the request), or a vote on it answered after the list was sent.
+  function holdsNewer(item, started) {
+    const newer = (stamps.get(item) ?? 0) > started;
+    if (busy.has(item) || (newer && failed.has(item))) {
+      skipped.add(item);
+      return true;
+    }
+    return newer;
   }
 
   // Reloads every card's total and pressed state in place. Resolves true when
@@ -142,7 +166,8 @@ function createVoting(doc, fetchImpl) {
   async function refresh() {
     const generation = ++refreshGeneration;
     const started = ++clock;
-    known = false;
+    loaded = false;
+    skipped.clear();
     refreshing = true;
     syncButtons();
     let ideas = null;
@@ -160,17 +185,18 @@ function createVoting(doc, fetchImpl) {
       const byId = new Map(ideas.filter((i) => i && typeof i === 'object' && i.id != null).map((i) => [String(i.id), i]));
       for (const item of list.children) {
         const idea = byId.get(item.dataset.id);
-        if (!idea || (stamps.get(item) ?? 0) > started) continue;
+        if (!idea || holdsNewer(item, started)) continue;
         applyIdea(item, idea);
         stamps.set(item, started);
+        failed.delete(item);
       }
-      known = true;
+      loaded = true;
     } else if (!signedIn()) {
       // Counts stay as they are, but a signed-out page never shows a vote as on.
       for (const item of list.children) setPressed(buttonOf(item), false);
     }
     syncButtons();
-    return known;
+    return loaded;
   }
 
   doc.addEventListener(ACCOUNT_CHANGE, () => {
@@ -193,18 +219,19 @@ function createVoting(doc, fetchImpl) {
     if (!item.dataset.id) return;
     const sentIn = epoch;
     const voted = button.getAttribute('aria-pressed') === 'true';
+    showError(item, '');
+    if (!isKnown()) {
+      // The last refresh for this account failed, or skipped a card whose vote
+      // failed: load its votes first (every button is off meanwhile), and send
+      // the vote only if the card still shows what was clicked.
+      const reloaded = await refresh();
+      if (sentIn !== epoch) return;
+      if (!reloaded) return showError(item, VOTE_ERROR);
+      if ((button.getAttribute('aria-pressed') === 'true') !== voted) return;
+    }
     busy.add(item);
     syncButton(item);
-    showError(item, '');
     try {
-      if (!known) {
-        // The last refresh for this account failed: load its votes first, and
-        // send the vote only if the card still shows what was clicked.
-        const loaded = await refresh();
-        if (sentIn !== epoch) return;
-        if (!loaded) throw new Error('state unknown');
-        if ((button.getAttribute('aria-pressed') === 'true') !== voted) return;
-      }
       const response = await fetchImpl(`/api/ideas/${encodeURIComponent(item.dataset.id)}/vote`, {
         method: voted ? 'DELETE' : 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -224,9 +251,13 @@ function createVoting(doc, fetchImpl) {
         throw new Error('bad body');
       }
       stamps.set(item, ++clock);
+      failed.delete(item);
+      skipped.delete(item);
       setVoteState(item, body.votes, body.voted);
     } catch {
       if (sentIn !== epoch) return;
+      stamps.set(item, ++clock);
+      failed.add(item);
       showError(item, VOTE_ERROR);
     } finally {
       busy.delete(item);
@@ -256,10 +287,12 @@ function createVoting(doc, fetchImpl) {
   // went out: that answer is newer than the snapshot.
   // A card with a vote still out is left alone: if the vote fails, the card
   // must show what it showed before the request.
-  function applySnapshot(item, idea, started) {
-    if (busy.has(item) || (stamps.get(item) ?? 0) > started) return;
-    applyIdea(item, idea);
+  // `flags` false (the list belongs to an earlier account) applies the total only.
+  function applySnapshot(item, idea, started, flags = true) {
+    if (holdsNewer(item, started)) return;
+    applyIdea(item, idea, flags);
     stamps.set(item, started);
+    failed.delete(item);
   }
 
   return { refresh, adopt, mark, applySnapshot, epoch: () => epoch };
@@ -331,6 +364,7 @@ export function initIdeaList(doc, fetchImpl) {
     // on it still updates the card on screen. The snapshot's total and
     // pressed state apply to it (they were read after the post), unless a
     // vote on that card answered after this request was sent.
+    const current = voting.epoch() === sentIn;
     const posted = [...list.children];
     const postedById = new Map(posted.filter((item) => item.dataset.id).map((item) => [item.dataset.id, item]));
     const kept = new Set();
@@ -339,10 +373,11 @@ export function initIdeaList(doc, fetchImpl) {
       const existing = idea.id != null ? postedById.get(String(idea.id)) : undefined;
       if (existing && !kept.has(existing)) {
         kept.add(existing);
-        voting.applySnapshot(existing, idea, started);
+        voting.applySnapshot(existing, idea, started, current);
         return existing;
       }
-      const item = renderIdea(doc, idea);
+      // A list from an earlier account shows no pressed votes: its flags are not this person's.
+      const item = renderIdea(doc, current ? idea : { ...idea, voted: false });
       fresh.push(item);
       return item;
     }));
@@ -353,7 +388,7 @@ export function initIdeaList(doc, fetchImpl) {
     finish('ready');
     // Someone signed in or out while the list was loading: its voted flags
     // may belong to the old session.
-    if (voting.epoch() !== sentIn) voting.refresh();
+    if (!current) voting.refresh();
   })();
 }
 
