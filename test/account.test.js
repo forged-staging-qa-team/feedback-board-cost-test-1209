@@ -1,0 +1,284 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { openDatabase } from '../src/db.js';
+import { createApp, ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS } from '../src/app.js';
+import { hashToken } from '../src/auth.js';
+
+const HOST = '127.0.0.1';
+const ORIGIN = `http://${HOST}`;
+const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
+
+let db, app, clock;
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  clock = { t: Date.UTC(2026, 0, 1) };
+  app = createApp({ db, now: () => clock.t });
+});
+
+// Same-origin JSON POST, as the page sends it.
+const postJson = (path, body, { cookie, ip } = {}) => {
+  let req = request(app).post(path).set('Host', HOST).set('Origin', ORIGIN).set('Content-Type', 'application/json');
+  if (cookie) req = req.set('Cookie', cookie);
+  if (ip) req = req.set('X-Forwarded-For', ip);
+  return req.send(typeof body === 'string' ? body : JSON.stringify(body));
+};
+const signup = (body, opts) => postJson('/api/signup', body, opts);
+const signin = (body, opts) => postJson('/api/signin', body, opts);
+const me = (cookie) => {
+  const req = request(app).get('/api/me');
+  return cookie ? req.set('Cookie', cookie) : req;
+};
+// The "session=<token>" pair from a response's Set-Cookie header.
+const sessionPair = (res) => {
+  const header = [res.headers['set-cookie']].flat().find((c) => c?.startsWith('session='));
+  return header?.split(';')[0];
+};
+
+const ACCOUNT = { email: 'Ada@Example.com', password: 'correct horse' };
+
+describe('POST /api/signup', () => {
+  it('creates the account, signs in at once and /api/me returns the email', async () => {
+    const res = await signup(ACCOUNT);
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ email: 'ada@example.com' });
+    const setCookie = [res.headers['set-cookie']].flat()[0];
+    expect(setCookie).toMatch(/^session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=\d+/);
+    const cookie = sessionPair(res);
+
+    const who = await me(cookie);
+    expect(who.status).toBe(200);
+    expect(who.body).toEqual({ email: 'ada@example.com' });
+
+    const users = db.prepare('SELECT email, password_hash FROM users').all();
+    expect(users).toHaveLength(1);
+    expect(users[0].password_hash).toMatch(/^scrypt\$/);
+    expect(users[0].password_hash).not.toContain(ACCOUNT.password);
+    // Only the token's hash is stored, never the token itself.
+    const token = cookie.slice('session='.length);
+    expect(db.prepare('SELECT token_hash FROM sessions').all()).toEqual([{ token_hash: hashToken(token) }]);
+  });
+
+  it('refuses the same email in different letter case with 409 and an email error', async () => {
+    expect((await signup(ACCOUNT)).status).toBe(201);
+    const again = await signup({ email: 'ADA@example.COM', password: 'another password' });
+    expect(again.status).toBe(409);
+    expect(Object.keys(again.body.errors)).toEqual(['email']);
+    expect(typeof again.body.errors.email).toBe('string');
+    expect(again.headers['set-cookie']).toBeUndefined();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(1);
+  });
+
+  it('refuses a non-ASCII email that differs only in letter case', async () => {
+    expect((await signup({ email: 'élodie@example.com', password: 'password1' })).status).toBe(201);
+    expect((await signup({ email: 'ÉLODIE@example.com', password: 'password1' })).status).toBe(409);
+  });
+
+  it.each([
+    ['a short password', { email: 'a@example.com', password: 'x'.repeat(7) }, ['password']],
+    ['a long password', { email: 'a@example.com', password: 'x'.repeat(129) }, ['password']],
+    ['a long email', { email: `${'a'.repeat(243)}@example.com`, password: 'password1' }, ['email']],
+    ['a blank body', {}, ['email', 'password']],
+  ])('refuses %s with 400 and a field error', async (_name, body, fields) => {
+    const res = await signup(body);
+    expect(res.status).toBe(400);
+    expect(Object.keys(res.body.errors).sort()).toEqual(fields);
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it('accepts passwords of exactly 8 and 128 characters and an email of exactly 254', async () => {
+    expect((await signup({ email: 'a@example.com', password: 'x'.repeat(8) })).status).toBe(201);
+    expect((await signup({ email: 'b@example.com', password: 'x'.repeat(128) })).status).toBe(201);
+    const email = `${'c'.repeat(242)}@example.com`;
+    expect(email).toHaveLength(254);
+    expect((await signup({ email, password: 'password1' })).status).toBe(201);
+  });
+});
+
+describe('POST /api/signin and /api/signout', () => {
+  beforeEach(async () => {
+    expect((await signup(ACCOUNT)).status).toBe(201);
+  });
+
+  it('signs in with the right password and returns a working cookie', async () => {
+    const res = await signin({ email: 'ada@EXAMPLE.com', password: ACCOUNT.password });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ email: 'ada@example.com' });
+    const cookie = sessionPair(res);
+    expect(cookie).toMatch(/^session=[A-Za-z0-9_-]{43}$/);
+    expect((await me(cookie)).body).toEqual({ email: 'ada@example.com' });
+  });
+
+  it('gives the same 401 message for a wrong password and an unknown email', async () => {
+    const wrong = await signin({ email: ACCOUNT.email, password: 'wrong password' });
+    const unknown = await signin({ email: 'nobody@example.com', password: ACCOUNT.password });
+    for (const res of [wrong, unknown]) {
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'Wrong email or password.' });
+      expect(res.headers['set-cookie']).toBeUndefined();
+    }
+  });
+
+  it('signs out: the session is deleted, the cookie cleared and /api/me returns null', async () => {
+    const cookie = sessionPair(await signin(ACCOUNT));
+    const out = await postJson('/api/signout', {}, { cookie });
+    expect(out.status).toBe(204);
+    expect([out.headers['set-cookie']].flat()[0]).toMatch(/^session=; HttpOnly; SameSite=Lax; Path=\/; Max-Age=0/);
+    const after = await me(cookie);
+    expect(after.status).toBe(200);
+    expect(after.body).toEqual({ email: null });
+    // The sign-up session is still there; the signed-out one is gone.
+    const token = cookie.slice('session='.length);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token_hash = ?').get(hashToken(token)).n).toBe(0);
+  });
+
+  it('signs out with 204 even when already signed out', async () => {
+    const res = await postJson('/api/signout', {});
+    expect(res.status).toBe(204);
+    expect([res.headers['set-cookie']].flat()[0]).toMatch(/Max-Age=0/);
+  });
+});
+
+describe('GET /api/me', () => {
+  it('returns { email: null } when signed out or with a bad cookie, never cached', async () => {
+    for (const cookie of [undefined, 'session=nonsense', `session=${'a'.repeat(43)}`]) {
+      const res = await me(cookie);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ email: null });
+      expect(res.headers['cache-control']).toBe('no-store');
+    }
+  });
+
+  it('is not cached when signed in either', async () => {
+    const res = await me(sessionPair(await signup(ACCOUNT)));
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+});
+
+describe('request guard and body limits on account POSTs', () => {
+  it.each(['/api/signup', '/api/signin', '/api/signout'])('%s refuses another origin with 403', async (path) => {
+    const res = await request(app).post(path).set('Host', HOST).set('Origin', 'https://evil.example')
+      .set('Content-Type', 'application/json').send(JSON.stringify(ACCOUNT));
+    expect(res.status).toBe(403);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it.each(['/api/signup', '/api/signin', '/api/signout'])('%s refuses a non-JSON body with 415', async (path) => {
+    const res = await request(app).post(path).set('Host', HOST).set('Origin', ORIGIN)
+      .set('Content-Type', 'application/x-www-form-urlencoded').send('email=a%40example.com&password=password1');
+    expect(res.status).toBe(415);
+    expect(res.headers['content-type']).toMatch(/json/);
+  });
+
+  it.each(['/api/signup', '/api/signin', '/api/signout'])('%s refuses a body over 10 kb with a JSON 413', async (path) => {
+    const res = await postJson(path, { ...ACCOUNT, pad: 'x'.repeat(11 * 1024) });
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(typeof res.body.error).toBe('string');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  it('answers invalid JSON with a JSON 400', async () => {
+    const res = await signup('{"email":');
+    expect(res.status).toBe(400);
+    expect(res.headers['content-type']).toMatch(/json/);
+  });
+
+  it('never returns the password hash or session token in a body', async () => {
+    const up = await signup(ACCOUNT);
+    const token = sessionPair(up).slice('session='.length);
+    const inn = await signin(ACCOUNT);
+    const who = await me(sessionPair(inn));
+    const hash = db.prepare('SELECT password_hash FROM users').get().password_hash;
+    for (const res of [up, inn, who]) {
+      expect(res.text).not.toContain(hash);
+      expect(res.text).not.toContain(token);
+      expect(res.text).not.toContain(ACCOUNT.password);
+      expect(Object.keys(res.body)).toEqual(['email']);
+    }
+  });
+});
+
+describe('attempt limit', () => {
+  beforeEach(() => {
+    // Lets tests pose as different client addresses via X-Forwarded-For.
+    app.set('trust proxy', true);
+  });
+
+  it('allows 20 signup/signin attempts per IP in 15 minutes and refuses the 21st with 429', async () => {
+    expect(ATTEMPT_LIMIT).toBe(20);
+    expect(ATTEMPT_WINDOW_MS).toBe(15 * 60 * 1000);
+    const ip = '203.0.113.1';
+    expect((await signup(ACCOUNT, { ip })).status).toBe(201);
+    for (let i = 2; i <= 20; i++) {
+      const res = i % 2 ? await signup({ email: `u${i}@example.com`, password: 'password1' }, { ip })
+        : await signin({ email: ACCOUNT.email, password: i === 20 ? ACCOUNT.password : 'wrong password' }, { ip });
+      expect(res.status, `attempt ${i}`).toBe(i % 2 ? 201 : i === 20 ? 200 : 401);
+    }
+    for (const send of [signin, signup]) {
+      const res = await send(ACCOUNT, { ip });
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual({ error: TOO_MANY });
+      expect(res.headers['content-type']).toMatch(/json/);
+      expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+      expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(15 * 60);
+      expect(res.headers['set-cookie']).toBeUndefined();
+    }
+
+    // Another address is not affected.
+    expect((await signin(ACCOUNT, { ip: '198.51.100.7' })).status).toBe(200);
+
+    // Signing out and /api/me are not limited.
+    expect((await postJson('/api/signout', {}, { ip })).status).toBe(204);
+    expect((await me()).status).toBe(200);
+  });
+
+  it('counts refused and invalid attempts too, and lets the address in again after the window', async () => {
+    const ip = '203.0.113.2';
+    for (let i = 0; i < 20; i++) expect((await signin({}, { ip })).status).toBe(400);
+    const blocked = await signin(ACCOUNT, { ip });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers['retry-after']).toBe(String(15 * 60));
+
+    clock.t += 10 * 60 * 1000;
+    const later = await signin(ACCOUNT, { ip });
+    expect(later.status).toBe(429);
+    expect(later.headers['retry-after']).toBe(String(5 * 60));
+
+    clock.t += 5 * 60 * 1000;
+    expect((await signin({ email: 'nobody@example.com', password: 'password1' }, { ip })).status).toBe(401);
+  });
+
+  it('prunes expired entries so memory does not grow', async () => {
+    for (let i = 0; i < 5; i++) await signin({}, { ip: `192.0.2.${i}` });
+    expect(app.locals.attemptLimiter.size()).toBe(5);
+    clock.t += ATTEMPT_WINDOW_MS;
+    await signin({}, { ip: '192.0.2.200' });
+    expect(app.locals.attemptLimiter.size()).toBe(1);
+  });
+
+  it('keeps a separate limit per app instance', async () => {
+    const ip = '203.0.113.3';
+    for (let i = 0; i < 21; i++) await signin({}, { ip });
+    expect((await signin({}, { ip })).status).toBe(429);
+    const other = createApp({ db: openDatabase(':memory:') });
+    other.set('trust proxy', true);
+    const res = await request(other).post('/api/signin').set('Host', HOST).set('Origin', ORIGIN)
+      .set('X-Forwarded-For', ip).set('Content-Type', 'application/json').send('{}');
+    expect(res.status).toBe(400);
+  });
+
+  it('does not trust X-Forwarded-For by default', async () => {
+    const plain = createApp({ db: openDatabase(':memory:') });
+    expect(plain.get('trust proxy')).toBe(false);
+  });
+});
+
+describe('posting ideas stays anonymous', () => {
+  it('POST /api/ideas with no cookie still returns 201', async () => {
+    const res = await request(app).post('/api/ideas').send({ title: 'Dark mode', description: 'Please.' });
+    expect(res.status).toBe(201);
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+});

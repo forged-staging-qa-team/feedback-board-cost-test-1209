@@ -140,6 +140,7 @@ const EMAIL_TAKEN = 'An account with this email already exists. Sign in instead.
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
+// `now` is the attempt limiter's clock, injectable for tests.
 export function createApp({ db, now = Date.now } = {}) {
   const app = express();
   app.locals.db = db;
@@ -170,7 +171,7 @@ export function createApp({ db, now = Date.now } = {}) {
   app.use('/api', attachUser(db));
 
   const startSession = (res, userId) => {
-    const { token } = createSession(db, userId, new Date(now()));
+    const { token } = createSession(db, userId);
     res.set('Set-Cookie', sessionCookie(token));
   };
 
@@ -182,7 +183,7 @@ export function createApp({ db, now = Date.now } = {}) {
       const passwordHash = await hashPassword(password);
       let userId;
       try {
-        userId = Number(insertUser.run(email, passwordHash, new Date(now()).toISOString()).lastInsertRowid);
+        userId = Number(insertUser.run(email, passwordHash, new Date().toISOString()).lastInsertRowid);
       } catch (err) {
         // Another sign-up with the same email won the race.
         if (/UNIQUE/i.test(err.message)) return res.status(409).json({ errors: { email: EMAIL_TAKEN } });
