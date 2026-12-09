@@ -666,6 +666,137 @@ describe('account bar', () => {
     expect($('account-submit').textContent).toBe('Sign in');
   });
 
+  describe('pending requests never overwrite a newer form state', () => {
+    // Each call to the named route returns a promise the test resolves itself.
+    function deferredRoute(routes, url) {
+      const pending = [];
+      routes[url] = () => new Promise((resolve) => pending.push(resolve));
+      return (status, body) => pending.shift()({ status, json: () => Promise.resolve(body) });
+    }
+
+    it('a sign-in 401 arriving after switching to Create account leaves the new form alone', async () => {
+      const routes = {};
+      const answer = deferredRoute(routes, '/api/signin');
+      await start(routes);
+      click('sign-in-button');
+      typeAccount('first@example.com', 'original-password');
+      await submitAccount();
+      click('create-account-button');
+      typeAccount('new@example.com', 'new-password');
+      answer(401, { error: 'Wrong email or password.' });
+      await flush();
+      expect($('account-form-title').textContent).toBe('Create account');
+      expect($('account-submit').textContent).toBe('Create account');
+      expect($('account-submit').disabled).toBe(false);
+      expect($('account-password').getAttribute('autocomplete')).toBe('new-password');
+      expect($('account-email-input').value).toBe('new@example.com');
+      expect($('account-password').value).toBe('new-password');
+      expect(visible('account-form-status')).toBe(false);
+      expect(doc.activeElement).not.toBe($('account-password'));
+    });
+
+    it('a sign-up 409 arriving after cancel and reopening Sign in shows nothing stale', async () => {
+      const routes = {};
+      const answer = deferredRoute(routes, '/api/signup');
+      await start(routes);
+      click('create-account-button');
+      typeAccount('taken@example.com', 'longenough1');
+      await submitAccount();
+      click('account-cancel');
+      click('sign-in-button');
+      typeAccount('other@example.com', 'another-pass');
+      answer(409, { errors: { email: 'An account with this email already exists. Sign in instead.' } });
+      await flush();
+      expect($('account-submit').textContent).toBe('Sign in');
+      expect($('account-email-input').value).toBe('other@example.com');
+      expect($('account-password').value).toBe('another-pass');
+      expect(visible('account-email-error')).toBe(false);
+      expect($('account-email-input').hasAttribute('aria-invalid')).toBe(false);
+    });
+
+    it('a 429 arriving after the form was canceled keeps it closed and quiet', async () => {
+      const routes = {};
+      const answer = deferredRoute(routes, '/api/signin');
+      await start(routes);
+      click('sign-in-button');
+      typeAccount('me@example.com', 'longenough1');
+      await submitAccount();
+      click('account-cancel');
+      answer(429, { error: 'Too many attempts. Please wait a few minutes and try again.' });
+      await flush();
+      expect(visible('account-form')).toBe(false);
+      expect(visible('account-form-status')).toBe(false);
+      click('sign-in-button');
+      expect(visible('account-form-status')).toBe(false);
+      expect($('account-submit').textContent).toBe('Sign in');
+    });
+
+    it('keeps a second submit from starting while the first is pending, even in the other mode', async () => {
+      const routes = {};
+      deferredRoute(routes, '/api/signin');
+      deferredRoute(routes, '/api/signup');
+      await start(routes);
+      click('sign-in-button');
+      typeAccount('me@example.com', 'longenough1');
+      await submitAccount();
+      click('create-account-button');
+      expect($('account-submit').disabled).toBe(true);
+      typeAccount('new@example.com', 'longenough1');
+      await submitAccount();
+      expect(fetchMock.mock.calls.filter(([u]) => u === '/api/signup')).toHaveLength(0);
+      expect($('account-submit').textContent).toBe('Create account');
+    });
+
+    it('a sign-in success arriving after switching mode still shows the signed-in bar', async () => {
+      const routes = {};
+      const answer = deferredRoute(routes, '/api/signin');
+      await start(routes);
+      click('sign-in-button');
+      typeAccount('me@example.com', 'longenough1');
+      await submitAccount();
+      click('create-account-button');
+      answer(200, { email: 'me@example.com' });
+      await flush();
+      expect(visible('account-signed-in')).toBe(true);
+      expect(visible('account-form')).toBe(false);
+      expect($('account-email').textContent).toBe('me@example.com');
+    });
+
+    it('a slow /api/me answer does not undo a sign-in that finished first', async () => {
+      const routes = { '/api/signin': reply(200, { email: 'me@example.com' }) };
+      const answerMe = deferredRoute(routes, '/api/me');
+      const dom = new JSDOM(html);
+      doc = dom.window.document;
+      fetchMock = vi.fn((url) => (routes[url] ?? reply(500, {}))());
+      bar = initAccountBar(doc, fetchMock);
+      click('sign-in-button');
+      typeAccount('me@example.com', 'longenough1');
+      await submitAccount();
+      expect(visible('account-signed-in')).toBe(true);
+      answerMe(200, { email: null });
+      await bar.ready;
+      expect(visible('account-signed-in')).toBe(true);
+      expect($('account-email').textContent).toBe('me@example.com');
+    });
+
+    it('a current 401 still shows its message, clears the password and keeps the email', async () => {
+      const routes = {};
+      const answer = deferredRoute(routes, '/api/signin');
+      await start(routes);
+      click('sign-in-button');
+      typeAccount('me@example.com', 'longenough1');
+      await submitAccount();
+      expect($('account-submit').textContent).toBe('Signing in…');
+      answer(401, { error: 'Wrong email or password.' });
+      await flush();
+      expect($('account-form-status').textContent).toBe('Wrong email or password.');
+      expect($('account-email-input').value).toBe('me@example.com');
+      expect($('account-password').value).toBe('');
+      expect($('account-submit').textContent).toBe('Sign in');
+      expect($('account-submit').disabled).toBe(false);
+    });
+  });
+
   it('works end to end against the real routes', async () => {
     const app = createApp({ db: openDatabase(':memory:') });
     const agent = request.agent(app);
