@@ -94,6 +94,31 @@ describe('POST /api/ideas', () => {
     expect(JSON.stringify(rows())).not.toContain('Ann');
   });
 
+  // SQLite stores text as UTF-8, which cannot hold an unpaired surrogate, so
+  // the stored row must still match the created idea the response returns.
+  it.each([
+    ['a lone high surrogate', 'a\ud800b', 'a\ufffdb'],
+    ['a lone low surrogate', 'x\udc00', 'x\ufffd'],
+    ['only a high surrogate', '\ud83d', '\ufffd'],
+    ['a stray low surrogate after an emoji', 'a\ud83d\ude00\udc00', 'a\ud83d\ude00\ufffd'],
+    ['reversed surrogates', '\ude00\ud83d', '\ufffd\ufffd'],
+    ['an emoji', '\ud83d\ude00', '\ud83d\ude00'],
+    ['a NUL character', 'a\u0000b', 'a\u0000b'],
+    ['accented text', 'Caf\u00e9 \u4e2d\u6587', 'Caf\u00e9 \u4e2d\u6587'],
+  ])('stores %s exactly as it returns it', async (_name, input, expected) => {
+    const res = await post({ title: input, description: `d ${input}` });
+    expect(res.status).toBe(201);
+    expect(res.body.title).toBe(expected);
+    expect(res.body.description).toBe(`d ${expected}`);
+    const stored = db.prepare('SELECT title, description FROM ideas WHERE id = ?').get(res.body.id);
+    expect(stored).toEqual({ title: res.body.title, description: res.body.description });
+  });
+
+  it('counts an unpaired surrogate as one character, like the page', async () => {
+    expect((await post({ title: '\ud800'.repeat(100), description: 'x' })).status).toBe(201);
+    expect((await post({ title: '\ud800'.repeat(101), description: 'x' })).status).toBe(400);
+  });
+
   it('stores SQL-looking text literally', async () => {
     const title = "x'); DROP TABLE ideas; --";
     expect((await post({ title, description: 'd' })).status).toBe(201);
