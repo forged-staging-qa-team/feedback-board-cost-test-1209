@@ -285,6 +285,13 @@ export function initAccountBar(doc, fetchImpl) {
   const [emailField, passwordField] = fields;
   let mode = 'signin';
   let opener = null;
+  // Bumped whenever the form opens or closes, so a request answered after the
+  // visitor switched mode or canceled leaves the newer form alone.
+  let formGeneration = 0;
+  // Bumped whenever the bar's signed-in state is set, so a slow /api/me answer
+  // never undoes a sign-in, sign-up or sign-out that finished first.
+  let userGeneration = 0;
+  let pending = false;
 
   function show(node, text) {
     node.textContent = text ?? '';
@@ -309,6 +316,7 @@ export function initAccountBar(doc, fetchImpl) {
 
   function setUser(email) {
     const known = typeof email === 'string' && email !== '';
+    userGeneration += 1;
     emailText.textContent = known ? email : '';
     signedIn.hidden = !known;
     signedOut.hidden = known;
@@ -316,7 +324,13 @@ export function initAccountBar(doc, fetchImpl) {
     show(barStatus, '');
   }
 
+  function resetSubmit() {
+    submitButton.disabled = pending;
+    if (!pending) submitButton.textContent = ACCOUNT_MODES[mode].title;
+  }
+
   function closeForm() {
+    formGeneration += 1;
     form.hidden = true;
     clearErrors();
     show(message, '');
@@ -327,10 +341,14 @@ export function initAccountBar(doc, fetchImpl) {
   function open(nextMode, text, trigger) {
     if (!signedIn.hidden) return;
     const config = ACCOUNT_MODES[nextMode];
+    formGeneration += 1;
     mode = nextMode;
     opener = trigger;
     formTitle.textContent = config.title;
+    // A request from the previous form may still be pending: the button stays
+    // disabled until it settles, but already names this form's action.
     submitButton.textContent = config.title;
+    submitButton.disabled = pending;
     passwordField.input.setAttribute('autocomplete', config.autocomplete);
     hint.hidden = nextMode !== 'signin';
     show(message, text);
@@ -370,7 +388,7 @@ export function initAccountBar(doc, fetchImpl) {
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (submitButton.disabled) return;
+    if (pending) return;
     clearErrors();
     const typed = { email: emailField.input.value, password: passwordField.input.value };
     const { errors } = validateAccount(typed);
@@ -379,7 +397,8 @@ export function initAccountBar(doc, fetchImpl) {
       fields.find((f) => errors[f.name]).input.focus();
       return;
     }
-    const label = submitButton.textContent;
+    const generation = formGeneration;
+    pending = true;
     submitButton.disabled = true;
     submitButton.textContent = mode === 'signin' ? 'Signing in…' : 'Creating account…';
     try {
@@ -391,11 +410,16 @@ export function initAccountBar(doc, fetchImpl) {
       const body = await readBody(response);
       if (response.status === 200 || response.status === 201) {
         if (typeof body.email !== 'string' || body.email === '') throw new Error('bad body');
+        // The server has started a session whatever the form shows now, so the
+        // bar always follows it; focus moves only if the visitor stayed put.
+        const current = generation === formGeneration;
+        pending = false;
         closeForm();
         setUser(body.email);
-        signOutButton.focus();
+        if (current) signOutButton.focus();
         return;
       }
+      if (generation !== formGeneration) return;
       const serverErrors = {};
       if (body.errors && typeof body.errors === 'object') {
         for (const field of fields) {
@@ -410,10 +434,10 @@ export function initAccountBar(doc, fetchImpl) {
       else if ([401, 429].includes(response.status) && text) fail({}, text);
       else fail(serverErrors, text ?? ACCOUNT_GENERIC_ERROR);
     } catch {
-      fail({}, ACCOUNT_GENERIC_ERROR);
+      if (generation === formGeneration) fail({}, ACCOUNT_GENERIC_ERROR);
     } finally {
-      submitButton.disabled = false;
-      submitButton.textContent = label;
+      pending = false;
+      resetSubmit();
     }
   });
 
@@ -445,6 +469,7 @@ export function initAccountBar(doc, fetchImpl) {
   };
   accountBars.set(doc, controller);
   controller.ready = (async () => {
+    const generation = userGeneration;
     let email = null;
     try {
       const response = await fetchImpl('/api/me');
@@ -455,7 +480,7 @@ export function initAccountBar(doc, fetchImpl) {
     } catch {
       // Treated as signed out: the buttons still work.
     }
-    setUser(email);
+    if (generation === userGeneration) setUser(email);
   })();
   return controller;
 }
