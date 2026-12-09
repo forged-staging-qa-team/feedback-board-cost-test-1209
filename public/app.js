@@ -121,11 +121,13 @@ export function initIdeaForm(doc, fetchImpl) {
         const relevant = Object.fromEntries(current
           .filter((p) => typeof serverErrors[p.name] === 'string' && serverErrors[p.name])
           .map((p) => [p.name, serverErrors[p.name]]));
+        // A rejected post is never silent: when no returned message still
+        // applies to a field as it stands now, say so near the button.
         if (Object.keys(relevant).length > 0) {
           for (const part of current) setError(part, relevant[part.name]);
           const first = current.find((p) => relevant[p.name]);
           if (first) first.input.focus();
-        } else if (Object.keys(serverErrors).length === 0) {
+        } else {
           setStatus(GENERIC_ERROR);
         }
       } else {
