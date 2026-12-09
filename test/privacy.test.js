@@ -97,7 +97,7 @@ describe('GET /privacy', () => {
     const contact = text.split('<h2>Contact us</h2>')[1].split('<h2>')[0];
     expect(contact).toContain('Acme Co');
     expect(contact).toContain('<a href="mailto:privacy@acme.example" class="contact-email">privacy@acme.example</a>');
-    expect(text).toMatch(/You can ask us to change or delete them by emailing <a href="mailto:privacy@acme.example">/);
+    expect(text).toMatch(/You can ask us to change or delete them by emailing <a href="mailto:privacy@acme.example" class="contact-email">/);
   });
 
   it('with the email empty, leaves out Contact us and every email wording', async () => {
