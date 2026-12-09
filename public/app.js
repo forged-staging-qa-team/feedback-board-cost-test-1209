@@ -272,6 +272,7 @@ export function initAccountBar(doc, fetchImpl) {
   const formTitle = el('account-form-title');
   const message = el('account-message');
   const hint = el('account-hint');
+  const privacyLine = el('account-privacy');
   const submitButton = el('account-submit');
   const formStatus = el('account-form-status');
   const signInButton = el('sign-in-button');
@@ -351,6 +352,7 @@ export function initAccountBar(doc, fetchImpl) {
     submitButton.disabled = pending;
     passwordField.input.setAttribute('autocomplete', config.autocomplete);
     hint.hidden = nextMode !== 'signin';
+    privacyLine.hidden = nextMode !== 'signup';
     show(message, text);
     clearErrors();
     show(barStatus, '');

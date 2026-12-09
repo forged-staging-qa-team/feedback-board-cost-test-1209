@@ -538,6 +538,7 @@ describe('account bar', () => {
     expect($('account-password').getAttribute('autocomplete')).toBe('current-password');
     expect($('account-submit').textContent).toBe('Sign in');
     expect(doc.activeElement).toBe($('account-email-input'));
+    expect(visible('account-privacy')).toBe(false);
     expect(visible('account-hint')).toBe(true);
     expect($('account-hint').textContent).toBe("Forgot your password? There's no reset yet. Create a new account instead.");
   });
@@ -548,6 +549,17 @@ describe('account bar', () => {
     expect($('account-password').getAttribute('autocomplete')).toBe('new-password');
     expect($('account-submit').textContent).toBe('Create account');
     expect(visible('account-hint')).toBe(false);
+    expect(visible('account-privacy')).toBe(true);
+    const link = $('account-privacy').querySelector('a');
+    expect(link.textContent).toBe('See what we collect and why');
+    expect(link.getAttribute('href')).toBe('/privacy');
+    expect($('account-submit').compareDocumentPosition(link) & 4).toBeTruthy();
+  });
+
+  it('has a footer Privacy link and no email or password in the idea form', async () => {
+    await start();
+    expect(doc.querySelector('footer a[href="/privacy"]').textContent).toBe('Privacy');
+    expect($('idea-form').querySelector('input[type=email], input[type=password]')).toBeNull();
   });
 
   it('shows client-side errors from the shared validation and sends nothing', async () => {
