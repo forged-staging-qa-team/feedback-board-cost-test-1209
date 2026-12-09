@@ -565,8 +565,8 @@ describe('account bar', () => {
     const links = [...doc.querySelectorAll('a[href="/privacy"]')];
     // The sign-up line and the footer link: both leave the page with the drafts unless they open elsewhere.
     expect(links).toHaveLength(2);
-    expect(links).toContain($('account-privacy').querySelector('a'));
-    expect(links).toContain(doc.querySelector('footer a'));
+    expect(links.includes($('account-privacy').querySelector('a'))).toBe(true);
+    expect(links.includes(doc.querySelector('footer a'))).toBe(true);
     for (const link of links) {
       expect(link.getAttribute('target')).toBe('_blank');
       expect(link.getAttribute('rel')).toBe('noopener');
