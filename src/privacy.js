@@ -72,7 +72,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>How long we keep it</h2>
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
-      <li>Your network address and its attempt count are forgotten 15 minutes after your last sign-up or sign-in attempt. They are kept only in memory and are lost when the app restarts.</li>
+      <li>Each sign-up or sign-in attempt is counted for 15 minutes and then forgotten. Your network address is forgotten with its last attempt, 15 minutes after your last sign-up or sign-in attempt. They are kept only in memory and are lost when the app restarts.</li>
       <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
     </ul>`);
 

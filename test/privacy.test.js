@@ -47,7 +47,8 @@ describe('GET /privacy', () => {
     }
     expect(text).toMatch(/sends none of this to outside services/);
     expect(text).toMatch(/sign out, or after 30 days/);
-    expect(text).toMatch(/forgotten 15 minutes after your last sign-up or sign-in attempt\. They are kept only in memory/);
+    expect(text).toMatch(/Each sign-up or sign-in attempt is counted for 15 minutes and then forgotten\./);
+    expect(text).toMatch(/forgotten with its last attempt, 15 minutes after your last sign-up or sign-in attempt\. They are kept only in memory/);
     expect(text).not.toMatch(/at most 15 minutes/);
     expect(text).toMatch(/kept until you ask us to delete them/);
     expect(text).toMatch(/no way for you to change or delete your account or an idea yourself/);
