@@ -108,6 +108,44 @@ describe('posting', () => {
     expect(items[0].querySelector('b, img')).toBeNull();
   });
 
+  it.each([
+    ['both fields edited', { title: 'Next idea', description: 'Draft for next idea' }, { title: 'Next idea', description: 'Draft for next idea' }],
+    ['only the description edited', { description: 'Draft for next idea' }, { title: '', description: 'Draft for next idea' }],
+    ['only the title edited', { title: 'Next idea' }, { title: 'Next idea', description: '' }],
+    ['nothing edited', {}, { title: '', description: '' }],
+  ])('keeps edits made while posting (%s) and clears only unchanged fields', async (_n, edits, expected) => {
+    let resolve;
+    setup(() => new Promise((r) => { resolve = r; }));
+    type('title', 'First idea');
+    type('description', 'First description');
+    await submit();
+    expect($('submit').disabled).toBe(true);
+    for (const [id, value] of Object.entries(edits)) type(id, value);
+    resolve({ status: 201, json: async () => ({ title: 'First idea', description: 'First description' }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect($('title').value).toBe(expected.title);
+    expect($('description').value).toBe(expected.description);
+    expect($('title-count').textContent).toBe(`${expected.title.length} / ${TITLE_MAX}`);
+    expect($('description-count').textContent).toBe(`${expected.description.length} / ${DESCRIPTION_MAX}`);
+    expect($('ideas-list').querySelector('h3').textContent).toBe('First idea');
+    expect($('submit').disabled).toBe(false);
+  });
+
+  it('does not show a 400 message on a field edited while posting', async () => {
+    let resolve;
+    setup(() => new Promise((r) => { resolve = r; }));
+    type('title', 'x');
+    type('description', 'y');
+    await submit();
+    type('title', 'Edited title');
+    resolve({ status: 400, json: async () => ({ errors: { title: 'Add a title.', description: 'Add a description.' } }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect($('title').value).toBe('Edited title');
+    expect($('title-error').hidden).toBe(true);
+    expect($('title').hasAttribute('aria-invalid')).toBe(false);
+    expect($('description-error').textContent).toBe('Add a description.');
+  });
+
   it('puts a new idea above earlier ones', async () => {
     let n = 0;
     setup(async () => ({ status: 201, json: async () => ({ title: `T${++n}`, description: 'd' }) }));
