@@ -39,6 +39,42 @@ describe('password hashing', () => {
     expect(await verifyPassword('correct horse ', b)).toBe(false);
   });
 
+  it.each([
+    ['composed vs decomposed é (canonically equivalent)', 'caf\u00e9pass', 'cafe\u0301pass'],
+    ['decomposed vs composed é', 'cafe\u0301pass', 'caf\u00e9pass'],
+    ['Angstrom sign vs Å (NFC-equivalent)', '\u212bngstrom', '\u00c5ngstrom'],
+    ['ﬁ ligature vs fi (NFKC-equivalent)', '\ufb01nance', 'finance'],
+    ['two distinct lone high surrogates', 'password\ud800', 'password\ud801'],
+    ['lone high vs lone low surrogate', 'password\ud800', 'password\udc00'],
+    ['lone surrogate vs the replacement character', 'password\ud800', 'password\ufffd'],
+    ['lone surrogate vs nothing', 'pass\udfffword', 'password'],
+    ['reversed surrogate pair vs a real pair', 'pw\ude00\ud83d', 'pw\ud83d\ude00'],
+  ])('keeps distinct Unicode passwords distinct: %s', async (_name, original, other) => {
+    expect(original).not.toBe(other);
+    const stored = await hashPassword(original);
+    expect(await verifyPassword(original, stored)).toBe(true);
+    expect(await verifyPassword(other, stored)).toBe(false);
+  });
+
+  it.each([
+    ['ASCII', 'correct horse battery'],
+    ['accented letters', 'caf\u00e9 cr\u00e8me br\u00fbl\u00e9e'],
+    ['an emoji (a valid surrogate pair)', 'secret \ud83d\ude00 pass'],
+    ['CJK', '\u5bc6\u7801\u5bc6\u7801\u5bc6\u7801'],
+    ['a lone surrogate', 'password\ud800'],
+  ])('verifies the exact password it hashed: %s', async (_name, password) => {
+    const stored = await hashPassword(password);
+    expect(await verifyPassword(password, stored)).toBe(true);
+  });
+
+  it('hashes well-formed passwords as their UTF-8 bytes', async () => {
+    const { scryptSync } = await import('node:crypto');
+    const password = 'caf\u00e9 \ud83d\ude00';
+    const [, N, r, p, salt, hash] = (await hashPassword(password)).split('$');
+    const expected = scryptSync(Buffer.from(password, 'utf8'), Buffer.from(salt, 'base64'), 64, { N: Number(N), r: Number(r), p: Number(p) });
+    expect(expected.toString('base64')).toBe(hash);
+  });
+
   it('treats malformed stored strings and non-string passwords as a mismatch', async () => {
     const good = await hashPassword('pw12345678');
     for (const stored of [undefined, null, '', 'h', 'scrypt$1$2$3', good.replace('scrypt', 'bcrypt'), good.replace('$16384$', '$1000$'), good.replace('$16384$', `$${2 ** 30}$`), good.replace(/\$[^$]+$/, '$')]) {
