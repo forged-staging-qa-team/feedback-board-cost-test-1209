@@ -4,6 +4,9 @@ import { openDatabase } from '../src/db.js';
 import { createApp, ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS } from '../src/app.js';
 import { hashToken } from '../src/auth.js';
 import { gzipSync } from 'node:zlib';
+import { mkdtempSync, readdirSync, readlinkSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const HOST = '127.0.0.1';
 const ORIGIN = `http://${HOST}`;
@@ -431,6 +434,77 @@ describe('attempt limit', () => {
     expect(app.locals.attemptLimiter.size()).toBe(0);
     expect(limiterAttempt(ip(0)).code).toBe(200);
   }, 60_000);
+
+  // Bytes this process holds open in SQLite temporary files ("etilqs_*",
+  // kept in the temp folder, which is often memory-backed).
+  const sqliteTempBytes = () => {
+    let bytes = 0;
+    for (const fd of readdirSync('/proc/self/fd')) {
+      try {
+        if (readlinkSync(`/proc/self/fd/${fd}`).includes('etilqs')) bytes += statSync(`/proc/self/fd/${fd}`).size;
+      } catch {
+        // fd closed while listing
+      }
+    }
+    return bytes;
+  };
+
+  it('keeps its counts in a file next to the app database, never in the temp folder', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'fb-limiter-'));
+    const fileApp = createApp({ db: openDatabase(path.join(dir, 'ideas.db')) });
+    expect(path.dirname(fileApp.locals.attemptLimiter.storeFile)).toBe(dir);
+    // An in-memory app database (as in tests) uses the default database folder.
+    expect(path.dirname(app.locals.attemptLimiter.storeFile)).toBe(path.resolve('data'));
+    expect(app.locals.attemptLimiter.storeFile.startsWith(tmpdir() + path.sep)).toBe(false);
+  });
+
+  it('holds a flood of addresses on disk and gives the space back once it expires', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'fb-limiter-'));
+    app = createApp({ db, now: () => clock.t, limiterDir: dir });
+    const limiter = app.locals.attemptLimiter;
+    const file = limiter.storeFile;
+    expect(path.dirname(file)).toBe(dir);
+    const tempBefore = sqliteTempBytes();
+    const flood = 50_000;
+    const ip = (i) => `2001:db8:1234:5678::${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}`;
+    for (let i = 0; i < flood; i++) expect(limiterAttempt(ip(i)).code).toBe(200);
+    expect(limiter.size()).toBe(flood);
+    // The flood is in the limiter's own file, and nothing went to the temp folder.
+    expect(statSync(file).size).toBeGreaterThan(1024 * 1024);
+    expect(sqliteTempBytes()).toBe(tempBefore);
+    // Counts stay independent: a flooded address and a fresh one each get 20.
+    for (let n = 1; n < 20; n++) expect(limiterAttempt(ip(7)).code).toBe(200);
+    expect(limiterAttempt(ip(7)).code).toBe(429);
+    for (let n = 0; n < 20; n++) expect(limiterAttempt('192.0.2.88').code).toBe(200);
+    expect(limiterAttempt('192.0.2.88').code).toBe(429);
+    // Once the window passes, pruning empties the table and the file shrinks
+    // back (deleted rows alone would leave the file at full size).
+    clock.t += ATTEMPT_WINDOW_MS;
+    for (let i = 0; i < 300; i++) limiterAttempt('192.0.2.1');
+    expect(limiter.size()).toBe(1);
+    expect(statSync(file).size).toBeLessThan(64 * 1024);
+    expect(limiter.storeBytes()).toBe(statSync(file).size);
+    expect(sqliteTempBytes()).toBe(tempBefore);
+    expect(limiterAttempt('192.0.2.1').code).toBe(429);
+    expect(limiterAttempt(ip(7)).code).toBe(200);
+  }, 60_000);
+
+  it('removes limiter files left by a stopped server, but not one in use', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'fb-limiter-'));
+    const live = createApp({ db, limiterDir: dir }).locals.attemptLimiter;
+    const stale = path.join(dir, '.attempts-0123456789abcdef.db');
+    writeFileSync(stale, '');
+    const unrelated = path.join(dir, 'ideas.db');
+    writeFileSync(unrelated, '');
+    const next = createApp({ db, limiterDir: dir }).locals.attemptLimiter;
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(unrelated)).toBe(true);
+    expect(existsSync(live.storeFile)).toBe(true);
+    expect(next.storeFile).not.toBe(live.storeFile);
+    // The live limiter still works after the second one started.
+    expect(live({ ip: '192.0.2.9' }, { set() { return this; }, status() { return this; }, json() { return this; } }, () => {})).toBeUndefined();
+    expect(live.size()).toBe(1);
+  });
 
   it('forgets an address once its newest attempt is 15 minutes old', () => {
     const start = clock.t;
