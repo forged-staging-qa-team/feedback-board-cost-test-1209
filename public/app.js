@@ -312,6 +312,7 @@ export function initAccountBar(doc, fetchImpl) {
     emailText.textContent = known ? email : '';
     signedIn.hidden = !known;
     signedOut.hidden = known;
+    if (known) closeForm();
     show(barStatus, '');
   }
 
