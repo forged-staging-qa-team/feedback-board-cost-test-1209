@@ -287,16 +287,29 @@ describe('sign-up and sign-in attempt limit', () => {
     }
     // Sign-ups succeed; sign-ins of the other half's emails get 401, all handled normally.
     expect(statuses).toEqual(Array.from({ length: 20 }, (_, i) => (i % 2 ? 401 : 201)));
-    for (const url of ['/api/signin', '/api/signup']) {
+    // The oldest attempt was at t = 0, so Retry-After is the whole seconds
+    // until t = 15 min, rounded up, at each moment the 429 is given.
+    for (const [at, url, wait] of [
+      [20_000, '/api/signin', 880],
+      [20_500, '/api/signup', 880],
+      [21_000, '/api/signin', 879],
+      [15 * 60 * 1000 - 1, '/api/signup', 1],
+    ]) {
+      t = at;
       const res = await postFrom(app, '203.0.113.7', url, { email: 'new@example.com', password: 'correct horse' });
       expect(res.status).toBe(429);
       expect(res.body).toEqual(WAIT);
-      expect(res.headers['retry-after']).toBe(String(15 * 60));
+      expect(res.headers['retry-after']).toBe(String(wait));
       expect(res.headers['set-cookie']).toBeUndefined();
     }
     expect(db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'new@example.com'").get().n).toBe(0);
     // Another address is not affected.
     expect((await postFrom(app, '198.51.100.1', '/api/signup', creds)).status).toBe(201);
+    // Once the oldest attempt is 15 minutes old, one more is handled normally.
+    t = 15 * 60 * 1000;
+    const wrong = { email: creds.email, password: 'wrong password' };
+    expect((await postFrom(app, '203.0.113.7', '/api/signin', wrong)).status).toBe(401);
+    expect((await postFrom(app, '203.0.113.7', '/api/signin', wrong)).status).toBe(429);
   });
 
   it('gives Retry-After as the whole seconds until the oldest attempt is 15 minutes old, with a fake clock', async () => {
