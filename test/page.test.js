@@ -503,6 +503,7 @@ describe('votes on cards', () => {
     doc = dom.window.document;
     fetchMock = vi.fn((url, init) => {
       if (url === '/api/me') return reply(200, me)();
+      if (url === '/api/signout') return reply(204, {})();
       if (url === '/api/ideas' && init?.method === 'POST') return post();
       if (url === '/api/ideas') return list();
       if (/\/vote$/.test(url)) return vote(url, init);
@@ -645,29 +646,25 @@ describe('votes on cards', () => {
     expect(voteButton(1).getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('a 401 opens sign-in with the message, keeps the count and shows no failure message', async () => {
-    await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: reply(401, { error: 'Sign in to vote.' }) });
-    await clickVote(1);
+  it('a 401 keeps the count and state, shows no failure message and opens sign-in with the message', async () => {
+    const vote = deferred();
+    await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: vote.call });
+    voteButton(1).click();
+    expect(voteButton(1).disabled).toBe(true);
+    // The session ended elsewhere: the bar signs out while the vote is out.
+    $('sign-out-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
+    await flush();
+    expect($('account-signed-out').hidden).toBe(false);
+    expect($('account-form').hidden).toBe(true);
+    vote.answer(401, { error: 'Sign in to vote.' });
+    await flush();
     expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
     expect(voteButton(1).getAttribute('aria-pressed')).toBe('false');
     expect(voteButton(1).disabled).toBe(false);
     expect(alertOf(1).textContent).toBe('');
-    expect($('account-form').hidden).toBe(true);
-    // The bar still believes it is signed in, so the form stays closed; a signed-out bar opens it.
-  });
-
-  it('a 401 on a signed-out-by-then bar opens the sign-in form with the message', async () => {
-    const vote = deferred();
-    const { bar } = await start({ list: reply(200, [idea(1, 'One', { votes: 4 })]), vote: vote.call });
-    voteButton(1).click();
-    $('sign-out-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
-    fetchMock.mockImplementation((url) => (/signout/.test(url) ? reply(204, {})() : vote.call()));
-    voteButton(1).disabled = false;
-    vote.answer(401, { error: 'Sign in to vote.' });
-    await flush();
-    await bar.ready;
-    expect(card(1).querySelector('.votes').textContent).toBe('4 votes');
-    expect(alertOf(1).textContent).toBe('');
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect(listGets()).toHaveLength(1);
   });
 
   it('lands a vote on a card posted while the list loads on the card shown after the list arrives', async () => {
