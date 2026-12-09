@@ -12,6 +12,7 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 ## Settings
 - `DATABASE_PATH`: SQLite file path (default `data/ideas.db`; parent folder is created).
 - `PORT`: listen port (default `3000`).
+- `COOKIE_SECURE`: `true` or `false` to force the sign-in cookie's `Secure` flag on or off (default: on when `NODE_ENV=production`).
 
 ## Hosting
 Needs a persistent, writable disk for the SQLite file (set up manually by a person).
