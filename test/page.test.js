@@ -329,7 +329,9 @@ describe('idea list', () => {
     expect(visible('ideas-empty')).toBe(false);
     expect(visible('ideas-error')).toBe(false);
     expect(visible('ideas-loading')).toBe(false);
-    expect($('ideas-list').closest('section').querySelector('button:not(.vote-button)')).toBeNull();
+    // No Load more or paging: the only other buttons are the sort switch's two.
+    const others = [...$('ideas-list').closest('section').querySelectorAll('button:not(.vote-button)')].map((b) => b.textContent);
+    expect(others).toEqual(['Most votes', 'Newest']);
   });
 
   it('shows the date without a year for the current year', async () => {
@@ -1188,6 +1190,318 @@ describe('votes follow the account', () => {
     answer(votes[1], 200, { votes: 5, voted: false });
     await flush();
     expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['5 votes', 'false', false]);
+  });
+});
+
+describe('sort switch', () => {
+  const win = () => doc.defaultView;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const idea = (id, title, extra = {}) => ({ id, title, description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes: 0, voted: false, ...extra });
+  const card = (id) => $('ideas-list').querySelector(`li[data-id="${id}"]`);
+  const voteButton = (id) => card(id).querySelector('button.vote-button');
+  const countOf = (id) => card(id).querySelector('.votes').textContent;
+  const pressedOf = (id) => voteButton(id).getAttribute('aria-pressed');
+  const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
+  const option = (label) => [...$('sort-switch').querySelectorAll('button')].find((b) => b.textContent === label);
+  const pressedOptions = () => [...$('sort-switch').querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent);
+  const listUrls = () => fetchMock.mock.calls.filter(([url, init]) => url.startsWith('/api/ideas') && !init).map(([url]) => url);
+  const visible = (id) => !$(id).hidden;
+  const answer = (call, status, body) => call.resolve({ status, json: () => Promise.resolve(body) });
+  const press = async (label) => {
+    option(label).dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+    await flush();
+  };
+  // Three ideas: by votes 1, 2, 3; newest first 3, 2, 1.
+  const BY_VOTES = [idea(1, 'One', { votes: 9 }), idea(2, 'Two', { votes: 5, created_at: '2020-04-16T12:00:00.000Z' }), idea(3, 'Three', { votes: 1, created_at: '2020-04-17T12:00:00.000Z' })];
+  const BY_NEW = [BY_VOTES[2], BY_VOTES[1], BY_VOTES[0]];
+  let lists, votes, posts, me;
+
+  // Every GET /api/ideas, vote, post and /api/me waits for the test to answer
+  // it (lists[i], votes[i], posts[i], me[i]).
+  function start() {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    lists = [];
+    votes = [];
+    posts = [];
+    me = [];
+    const held = (queue, url, init) => new Promise((resolve, reject) => queue.push({ url, init, resolve, reject }));
+    fetchMock = vi.fn((url, init) => {
+      if (url === '/api/me') return held(me, url, init);
+      if (url === '/api/signin') return reply(200, { email: 'me@example.com' })();
+      if (url === '/api/ideas' && init?.method === 'POST') return held(posts, url, init);
+      if (url.startsWith('/api/ideas') && !init) return held(lists, url, init);
+      if (/\/vote$/.test(url)) return held(votes, url, init);
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    initIdeaList(doc, fetchMock);
+    initAccountBar(doc, fetchMock);
+  }
+  // Signed in (`email`) or out (null), with the first load answered by
+  // vote order and, when signed in, the sign-in refresh answered too.
+  async function loaded(email = null, items = BY_VOTES) {
+    start();
+    answer(me[0], 200, { email });
+    await flush();
+    answer(lists[0], 200, items);
+    await flush();
+    if (email) {
+      answer(lists[1], 200, items);
+      await flush();
+    }
+  }
+
+  it('opens on Most votes, under "All ideas", and the first list request asks for sort=votes', async () => {
+    start();
+    const group = $('sort-switch');
+    expect($('list-heading').textContent).toBe('All ideas');
+    expect($('list-heading').nextElementSibling).toBe(group);
+    expect(group.getAttribute('role')).toBe('group');
+    expect(group.getAttribute('aria-label')).toBe('Sort ideas');
+    const buttons = [...group.querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Most votes', 'Newest']);
+    expect(buttons.map((b) => b.type)).toEqual(['button', 'button']);
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+    expect(listUrls()).toEqual(['/api/ideas?sort=votes']);
+    answer(me[0], 200, { email: null });
+    answer(lists[0], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(pressedOptions()).toEqual(['Most votes']);
+  });
+
+  it('switching to Newest and back follows each server answer, reusing each card, with the loading message meanwhile', async () => {
+    await loaded();
+    const elements = { 1: card(1), 2: card(2), 3: card(3) };
+    await press('Newest');
+    expect(pressedOptions()).toEqual(['Newest']);
+    expect(listUrls()).toEqual(['/api/ideas?sort=votes', '/api/ideas?sort=new']);
+    // The cards stay while the switch's request is out.
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(visible('ideas-loading')).toBe(true);
+    expect($('ideas-loading').textContent).toBe('Loading ideas…');
+    expect(visible('ideas-count')).toBe(false);
+    answer(lists[1], 200, BY_NEW);
+    await flush();
+    expect(order()).toEqual(['3', '2', '1']);
+    expect([1, 2, 3].map(card)).toEqual([elements[1], elements[2], elements[3]]);
+    expect(visible('ideas-loading')).toBe(false);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+    expect(visible('ideas-count')).toBe(true);
+    expect(visible('ideas-error')).toBe(false);
+    await press('Most votes');
+    expect(pressedOptions()).toEqual(['Most votes']);
+    expect(listUrls()[2]).toBe('/api/ideas?sort=votes');
+    answer(lists[2], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect([1, 2, 3].map(card)).toEqual([elements[1], elements[2], elements[3]]);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+  });
+
+  it('a switch removes ideas no longer listed, renders new ones and updates counts', async () => {
+    await loaded();
+    await press('Newest');
+    answer(lists[1], 200, [idea(4, 'Four', { votes: 2, created_at: '2020-04-18T12:00:00.000Z' }), idea(1, 'One', { votes: 10 })]);
+    await flush();
+    expect(order()).toEqual(['4', '1']);
+    expect(countOf(1)).toBe('10 votes');
+    expect(countOf(4)).toBe('2 votes');
+    expect($('ideas-count').textContent).toBe('2 ideas');
+  });
+
+  it('pressing the pressed option does nothing', async () => {
+    await loaded();
+    await press('Most votes');
+    expect(listUrls()).toHaveLength(1);
+    expect(pressedOptions()).toEqual(['Most votes']);
+    expect(visible('ideas-loading')).toBe(false);
+    await press('Newest');
+    await press('Newest');
+    expect(listUrls()).toHaveLength(2);
+  });
+
+  it('a switch answered with no ideas shows the empty message, as on first load', async () => {
+    await loaded();
+    await press('Newest');
+    answer(lists[1], 200, []);
+    await flush();
+    expect(order()).toEqual([]);
+    expect($('ideas-empty').textContent).toBe('No ideas yet. Be the first to post one.');
+    expect(visible('ideas-empty')).toBe(true);
+    expect($('ideas-count').textContent).toBe('0 ideas');
+  });
+
+  it.each([
+    ['server error', (call) => answer(call, 500, {})],
+    ['network error', (call) => call.reject(new Error('offline'))],
+    ['body that is not an array', (call) => answer(call, 200, { ideas: [] })],
+  ])('a failed switch (%s) shows the load error and no count, and switching again retries', async (_n, fail) => {
+    await loaded();
+    await press('Newest');
+    fail(lists[1]);
+    await flush();
+    expect($('ideas-error').textContent).toBe("Couldn't load ideas. Refresh to try again.");
+    expect(visible('ideas-error')).toBe(true);
+    expect(visible('ideas-count')).toBe(false);
+    expect($('ideas-count').textContent).toBe('');
+    expect(visible('ideas-empty')).toBe(false);
+    expect(visible('ideas-loading')).toBe(false);
+    expect(pressedOptions()).toEqual(['Newest']);
+    await press('Most votes');
+    expect(listUrls()[2]).toBe('/api/ideas?sort=votes');
+    expect(visible('ideas-error')).toBe(false);
+    expect(visible('ideas-loading')).toBe(true);
+    answer(lists[2], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(visible('ideas-error')).toBe(false);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+  });
+
+  it('a late answer from an earlier switch changes nothing: not the order, the count or the votes', async () => {
+    await loaded();
+    await press('Newest');
+    await press('Most votes');
+    answer(lists[2], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    answer(lists[1], 200, [idea(3, 'Three', { votes: 40 }), idea(1, 'One')]);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(countOf(3)).toBe('1 vote');
+    expect($('ideas-count').textContent).toBe('3 ideas');
+    expect(visible('ideas-error')).toBe(false);
+    expect(pressedOptions()).toEqual(['Most votes']);
+  });
+
+  it.each([
+    ['server error', (call) => answer(call, 500, {})],
+    ['network error', (call) => call.reject(new Error('offline'))],
+  ])('a late failure (%s) from an earlier switch shows no error and leaves the newer load alone', async (_n, fail) => {
+    await loaded();
+    await press('Newest');
+    await press('Most votes');
+    // Failing before the newer switch answers: the loading message stays.
+    fail(lists[1]);
+    await flush();
+    expect(visible('ideas-error')).toBe(false);
+    expect(visible('ideas-loading')).toBe(true);
+    answer(lists[2], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(visible('ideas-error')).toBe(false);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+  });
+
+  it('a late failure from an earlier switch arriving after the newer answer changes nothing', async () => {
+    await loaded();
+    await press('Newest');
+    await press('Most votes');
+    answer(lists[2], 200, BY_VOTES);
+    await flush();
+    lists[1].reject(new Error('offline'));
+    await flush();
+    expect(visible('ideas-error')).toBe(false);
+    expect(visible('ideas-count')).toBe(true);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+    expect(order()).toEqual(['1', '2', '3']);
+  });
+
+  it('fast clicking back and forth ends on the order of the last pressed option, whatever order the answers arrive in', async () => {
+    await loaded();
+    await press('Newest');
+    await press('Most votes');
+    await press('Newest');
+    expect(listUrls().slice(1)).toEqual(['/api/ideas?sort=new', '/api/ideas?sort=votes', '/api/ideas?sort=new']);
+    expect(pressedOptions()).toEqual(['Newest']);
+    answer(lists[3], 200, BY_NEW);
+    await flush();
+    answer(lists[2], 200, BY_VOTES);
+    answer(lists[1], 200, [idea(1, 'One')]);
+    await flush();
+    expect(order()).toEqual(['3', '2', '1']);
+    expect($('ideas-count').textContent).toBe('3 ideas');
+  });
+
+  it('a vote in flight during a switch lands on its card after the reorder, and the vote never reorders', async () => {
+    await loaded('me@example.com');
+    const one = card(1);
+    voteButton(2).click();
+    await flush();
+    expect(voteButton(2).disabled).toBe(true);
+    await press('Newest');
+    answer(lists[2], 200, [BY_NEW[0], idea(2, 'Two', { votes: 7, voted: true, created_at: '2020-04-16T12:00:00.000Z' }), idea(1, 'One', { votes: 9, voted: true })]);
+    await flush();
+    expect(order()).toEqual(['3', '2', '1']);
+    expect(card(1)).toBe(one);
+    expect([countOf(1), pressedOf(1)]).toEqual(['9 votes', 'true']);
+    // The card with the vote out is held back until its answer.
+    expect([countOf(2), pressedOf(2), voteButton(2).disabled]).toEqual(['5 votes', 'false', true]);
+    answer(votes[0], 200, { votes: 6, voted: true });
+    await flush();
+    expect([countOf(2), pressedOf(2), voteButton(2).disabled]).toEqual(['6 votes', 'true', false]);
+    expect(order()).toEqual(['3', '2', '1']);
+    // A vote that would change the vote order still never reorders the list.
+    voteButton(3).click();
+    await flush();
+    answer(votes[1], 200, { votes: 50, voted: true });
+    await flush();
+    expect(countOf(3)).toBe('50 votes');
+    await press('Most votes');
+    answer(lists[3], 200, BY_VOTES);
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    voteButton(3).click();
+    await flush();
+    answer(votes[2], 200, { votes: 49, voted: false });
+    await flush();
+    expect(order()).toEqual(['1', '2', '3']);
+    expect(fetchMock.mock.calls.filter(([url, init]) => url.startsWith('/api/ideas?') && !init)).toHaveLength(4);
+  });
+
+  it.each([
+    ['the switch answer includes it', true],
+    ['the switch answer misses it', false],
+  ])('an idea posted during a switch appears exactly once when %s', async (_n, included) => {
+    await loaded();
+    await press('Newest');
+    type('title', 'Mine');
+    type('description', 'd');
+    $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    const mine = idea(5, 'Mine', { created_at: '2020-04-19T12:00:00.000Z' });
+    answer(posts[0], 201, mine);
+    await flush();
+    expect($('ideas-list').querySelectorAll('li[data-id="5"]')).toHaveLength(1);
+    const element = card(5);
+    answer(lists[1], 200, included ? [mine, ...BY_NEW] : BY_NEW);
+    await flush();
+    expect($('ideas-list').querySelectorAll('li[data-id="5"]')).toHaveLength(1);
+    expect(card(5)).toBe(element);
+    expect(order().filter((id) => id !== '5')).toEqual(['3', '2', '1']);
+    expect($('ideas-count').textContent).toBe('4 ideas');
+  });
+
+  it('the sign-in refresh after a switch to Newest keeps the newest-first order', async () => {
+    await loaded();
+    await press('Newest');
+    answer(lists[1], 200, BY_NEW);
+    await flush();
+    $('sign-in-button').click();
+    $('account-email-input').value = 'me@example.com';
+    $('account-password').value = 'longenough1';
+    $('account-form').dispatchEvent(new (win().Event)('submit', { cancelable: true }));
+    await flush();
+    expect(listUrls()[2]).toBe('/api/ideas?sort=votes');
+    expect(visible('ideas-loading')).toBe(false);
+    answer(lists[2], 200, [idea(1, 'One', { votes: 9, voted: true }), idea(2, 'Two', { votes: 5 })]);
+    await flush();
+    expect(order()).toEqual(['3', '2', '1']);
+    expect(pressedOf(1)).toBe('true');
+    expect($('ideas-count').textContent).toBe('3 ideas');
+    expect(pressedOptions()).toEqual(['Newest']);
   });
 });
 
