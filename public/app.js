@@ -157,7 +157,7 @@ async function sendVote(doc, fetchImpl, id) {
     state.error = outcome === 'failed';
   }
   paint();
-  if (outcome === 'signed-out') openSignInForm(doc, SIGN_IN_TO_VOTE);
+  if (outcome === 'signed-out') sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
 }
 
 // One click listener on the list serves every card, loaded or just posted.
@@ -399,6 +399,14 @@ export function openSignInForm(doc, message) {
   accountBars.get(doc)?.openSignIn(message);
 }
 
+// The server answered 401 to a request sent under sign-in generation
+// `generation`: the session is gone. If the bar has not changed since, it
+// signs out; then the sign-in form opens with the message. A newer sign-in
+// (a different generation) is left alone.
+export function sessionEnded(doc, generation, message) {
+  accountBars.get(doc)?.sessionEnded(generation, message);
+}
+
 // The bar under the heading: signed-out buttons, an inline sign-in / sign-up
 // form, and the signed-in email with Sign out. It never reads or changes the
 // idea form. Returns { ready, openSignIn, openCreateAccount, cancel }.
@@ -636,6 +644,10 @@ export function initAccountBar(doc, fetchImpl) {
     openSignIn: (text) => open('signin', text, signInButton),
     openCreateAccount: (text) => open('signup', text, createButton),
     cancel,
+    sessionEnded(generation, text) {
+      if (generation === userGeneration && currentEmail !== null) setUser(null);
+      open('signin', text, signInButton);
+    },
     isSignedIn: () => currentEmail !== null,
     generation: () => userGeneration,
     onUserChange(listener) {
