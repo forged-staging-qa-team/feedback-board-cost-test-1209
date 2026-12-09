@@ -225,8 +225,10 @@ async function sendVote(doc, fetchImpl, id) {
   // Sent under an earlier account: the card already follows the new one.
   if (mine.epoch === voting.epoch) {
     if (outcome === 'saved') {
-      state.votes = body.votes;
-      state.voted = body.voted;
+      if (mine.seq > state.appliedSeq) {
+        state.votes = body.votes;
+        state.voted = body.voted;
+      }
     } else {
       // Snapshots that arrived meanwhile were held back, so this is exactly
       // the count and state from before the click.
