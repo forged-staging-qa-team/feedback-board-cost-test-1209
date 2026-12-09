@@ -198,6 +198,58 @@ describe('createAttemptLimiter', () => {
     expect(limiter.count('k0')).toBe(1);
   });
 
+  it('forgets an idle address 15 minutes after its last attempt, with no further attempts', () => {
+    const clock = fakeClock();
+    const timers = [];
+    const schedule = (fn, ms) => {
+      const timer = { fn, at: clock.now() + ms, cancelled: false };
+      timers.push(timer);
+      return () => (timer.cancelled = true);
+    };
+    // Runs every timer due by `to`, as a real event loop would while idle.
+    const runUntil = (to) => {
+      for (;;) {
+        const due = timers.filter((t) => !t.cancelled && !t.ran && t.at <= to).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        clock.set(Math.max(clock.now(), due.at));
+        due.ran = true;
+        due.fn();
+      }
+      clock.set(to);
+    };
+    const limiter = createAttemptLimiter({ now: clock.now, schedule });
+    limiter.hit('a');
+    runUntil(5 * MIN);
+    limiter.hit('b');
+    limiter.hit('b');
+    runUntil(WINDOW - 1);
+    expect(limiter.size).toBe(2);
+    // 'a' goes at 15 minutes after its only attempt, 'b' 15 minutes after its last.
+    runUntil(WINDOW);
+    expect([...limiter.keys()]).toEqual(['b']);
+    runUntil(5 * MIN + WINDOW);
+    expect(limiter.size).toBe(0);
+    expect([...limiter.keys()]).toEqual([]);
+    // No timer is left waiting once nothing is tracked.
+    expect(timers.filter((t) => !t.cancelled && !t.ran)).toHaveLength(0);
+  });
+
+  it('drops expired addresses when its size or counts are read, even with no timer', () => {
+    const clock = fakeClock();
+    const limiter = createAttemptLimiter({ now: clock.now });
+    limiter.hit('203.0.113.1');
+    limiter.hit('203.0.113.2');
+    clock.set(WINDOW - 1);
+    limiter.hit('203.0.113.2');
+    expect(limiter.size).toBe(2);
+    clock.set(16 * MIN);
+    expect(limiter.size).toBe(1);
+    expect(limiter.count('203.0.113.1')).toBe(0);
+    expect(limiter.count('203.0.113.2')).toBe(1);
+    clock.set(WINDOW - 1 + WINDOW);
+    expect(limiter.size).toBe(0);
+  });
+
   it('keeps at most 20 timestamps for a key', () => {
     const clock = fakeClock();
     const limiter = createAttemptLimiter({ now: clock.now });
