@@ -412,6 +412,53 @@ describe('idea list', () => {
     expect($('ideas-count').textContent).toBe('2 ideas');
   });
 
+  it.each([
+    [
+      'a newer idea from someone else is in the response',
+      idea(5, 'Mine', 'd', '2026-04-15T12:00:00.000Z'),
+      [idea(6, 'Newer', 'd', '2026-04-15T12:00:01.000Z'), idea(5, 'Mine', 'd', '2026-04-15T12:00:00.000Z'), idea(4, 'Older', 'd', '2026-04-15T11:00:00.000Z')],
+      ['Newer', 'Mine', 'Older'],
+    ],
+    [
+      'the post is missing from the response but is older than its newest idea',
+      idea(5, 'Mine', 'd', '2026-04-15T12:00:00.000Z'),
+      [idea(7, 'Newer', 'd', '2026-04-15T12:00:05.000Z'), idea(4, 'Older', 'd', '2026-04-15T11:00:00.000Z')],
+      ['Newer', 'Mine', 'Older'],
+    ],
+    [
+      'the post ties another idea on time and has the lower id',
+      idea(5, 'Mine', 'd', '2026-04-15T12:00:00.000Z'),
+      [idea(6, 'Same time', 'd', '2026-04-15T12:00:00.000Z'), idea(4, 'Older', 'd', '2026-04-15T11:00:00.000Z')],
+      ['Same time', 'Mine', 'Older'],
+    ],
+    [
+      'the post ties another idea on time and has the higher id',
+      idea(8, 'Mine', 'd', '2026-04-15T12:00:00.000Z'),
+      [idea(6, 'Same time', 'd', '2026-04-15T12:00:00.000Z'), idea(4, 'Older', 'd', '2026-04-15T11:00:00.000Z')],
+      ['Mine', 'Same time', 'Older'],
+    ],
+    [
+      'the post is newer than everything and missing from the response',
+      idea(9, 'Mine', 'd', '2026-04-15T13:00:00.000Z'),
+      [idea(6, 'Earlier', 'd', '2026-04-15T12:00:00.000Z')],
+      ['Mine', 'Earlier'],
+    ],
+  ])('merges a post made while loading in newest-first order when %s', async (_n, mine, response, expected) => {
+    let resolve;
+    const loaded = setupList({
+      list: () => new Promise((r) => { resolve = r; }),
+      post: reply(201, mine),
+    });
+    type('title', 'Mine');
+    type('description', 'd');
+    await submit();
+    expect(titles()).toEqual(['Mine']);
+    resolve({ status: 200, json: async () => response });
+    await loaded;
+    expect(titles()).toEqual(expected);
+    expect($('ideas-count').textContent).toBe(`${expected.length} ideas`);
+  });
+
   it('still posts and shows the idea when loading failed, without a count or empty message', async () => {
     await setupList({ list: reply(500, {}), post: reply(201, idea(1, 'Mine')) });
     type('title', 'Mine');
