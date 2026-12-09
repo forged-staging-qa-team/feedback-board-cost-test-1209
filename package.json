@@ -1,0 +1,10 @@
+{
+  "name": "feedback-board",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node src/server.js", "test": "vitest run" },
+  "dependencies": { "express": "^4.21.2" },
+  "devDependencies": { "supertest": "^7.0.0", "vitest": "^2.1.8" }
+}
