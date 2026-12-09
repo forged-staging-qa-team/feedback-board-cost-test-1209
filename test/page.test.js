@@ -792,6 +792,256 @@ describe('votes on cards', () => {
   });
 });
 
+describe('votes follow the account', () => {
+  const win = () => doc.defaultView;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const idea = (id, title, extra = {}) => ({ id, title, description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes: 0, voted: false, ...extra });
+  const card = (id) => $('ideas-list').querySelector(`li[data-id="${id}"]`);
+  const voteButton = (id) => card(id).querySelector('button.vote-button');
+  const countOf = (id) => card(id).querySelector('.votes').textContent;
+  const pressedOf = (id) => voteButton(id).getAttribute('aria-pressed');
+  const order = () => [...$('ideas-list').children].map((li) => li.dataset.id);
+  const pressedIds = () => [...$('ideas-list').querySelectorAll('button.vote-button[aria-pressed="true"]')].map((b) => b.closest('li').dataset.id);
+  const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
+  const answer = (call, status, body) => call.resolve({ status, json: () => Promise.resolve(body) });
+  let lists, votes, me, accountEmail;
+
+  // Every GET /api/ideas, vote and /api/me call waits for the test to answer
+  // it (lists[i], votes[i], me[i]), in whatever order the test picks.
+  function start() {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    lists = [];
+    votes = [];
+    me = [];
+    const held = (queue, url, init) => new Promise((resolve, reject) => queue.push({ url, init, resolve, reject }));
+    fetchMock = vi.fn((url, init) => {
+      if (url === '/api/me') return held(me, url, init);
+      if (url === '/api/signin' || url === '/api/signup') return reply(url === '/api/signup' ? 201 : 200, { email: accountEmail })();
+      if (url === '/api/signout') return reply(204, {})();
+      if (url === '/api/ideas' && !init) return held(lists, url, init);
+      if (/\/vote$/.test(url)) return held(votes, url, init);
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    initIdeaList(doc, fetchMock);
+    initAccountBar(doc, fetchMock);
+  }
+  async function signIn(email, mode = 'sign-in-button') {
+    accountEmail = email;
+    $(mode).click();
+    $('account-email-input').value = email;
+    $('account-password').value = 'longenough1';
+    $('account-form').dispatchEvent(new (win().Event)('submit', { cancelable: true }));
+    await flush();
+    expect($('account-email').textContent).toBe(email);
+  }
+  async function signOut() {
+    $('sign-out-button').click();
+    await flush();
+    expect($('account-signed-out').hidden).toBe(false);
+  }
+  async function clickVote(id) {
+    voteButton(id).click();
+    await flush();
+  }
+  // A page whose first /api/me answer is `email` and whose first list load
+  // answers `items`, in that order.
+  async function loaded(email, items) {
+    start();
+    answer(me[0], 200, { email });
+    await flush();
+    answer(lists[0], 200, items);
+    await flush();
+  }
+
+  it.each([['signing in', 'sign-in-button'], ['signing up', 'create-account-button']])('%s refreshes counts and pressed states in place, without reordering', async (_n, button) => {
+    await loaded(null, [idea(3, 'Three', { votes: 5 }), idea(2, 'Two', { votes: 1 }), idea(1, 'One', { votes: 2 })]);
+    const elements = order().map(card);
+    expect(pressedIds()).toEqual([]);
+    await signIn('me@example.com', button);
+    expect(listGets()).toHaveLength(2);
+    // The answer lists the ideas in another order, misses one and adds one.
+    answer(lists[1], 200, [idea(1, 'One', { votes: 3, voted: true }), idea(9, 'New'), idea(3, 'Three', { votes: 6, voted: true })]);
+    await flush();
+    expect(order()).toEqual(['3', '2', '1']);
+    expect(order().map(card)).toEqual(elements);
+    expect(pressedIds()).toEqual(['3', '1']);
+    expect(voteButton(1).textContent).toBe('Voted');
+    expect([countOf(3), countOf(2), countOf(1)]).toEqual(['6 votes', '1 vote', '3 votes']);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('a failed refresh keeps the counts, unpressed, with no message and no retry', async () => {
+    await loaded(null, [idea(1, 'One', { votes: 2 })]);
+    await signIn('me@example.com');
+    answer(lists[1], 500, {});
+    await flush();
+    expect(countOf(1)).toBe('2 votes');
+    expect(pressedOf(1)).toBe('false');
+    expect(card(1).querySelector('[role=alert]').hidden).toBe(true);
+    expect($('ideas-error').hidden).toBe(true);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('signing out shows none pressed at once, keeps counts and sends no request', async () => {
+    await loaded('me@example.com', [idea(2, 'Two', { votes: 4 }), idea(1, 'One', { votes: 7 })]);
+    answer(lists[1], 200, [idea(2, 'Two', { votes: 4, voted: true }), idea(1, 'One', { votes: 7, voted: true })]);
+    await flush();
+    expect(pressedIds()).toEqual(['2', '1']);
+    const calls = fetchMock.mock.calls.length;
+    await signOut();
+    expect(pressedIds()).toEqual([]);
+    expect([countOf(2), countOf(1)]).toEqual(['4 votes', '7 votes']);
+    expect(fetchMock.mock.calls.slice(calls).map(([url]) => url)).toEqual(['/api/signout']);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('a new account never shows the previous account\'s votes, even before its refresh answers', async () => {
+    await loaded('a@example.com', [idea(1, 'One', { votes: 1 })]);
+    answer(lists[1], 200, [idea(1, 'One', { votes: 1, voted: true })]);
+    await flush();
+    expect(pressedOf(1)).toBe('true');
+    await signOut();
+    await signIn('b@example.com');
+    expect(pressedOf(1)).toBe('false');
+    answer(lists[2], 200, [idea(1, 'One', { votes: 1, voted: false })]);
+    await flush();
+    expect(pressedOf(1)).toBe('false');
+  });
+
+  it('a vote answer arriving after sign-out changes nothing', async () => {
+    await loaded('me@example.com', [idea(1, 'One', { votes: 4 })]);
+    answer(lists[1], 200, [idea(1, 'One', { votes: 4 })]);
+    await flush();
+    await clickVote(1);
+    expect(voteButton(1).disabled).toBe(true);
+    await signOut();
+    expect(voteButton(1).disabled).toBe(false);
+    answer(votes[0], 200, { votes: 5, voted: true });
+    await flush();
+    expect(countOf(1)).toBe('4 votes');
+    expect(pressedOf(1)).toBe('false');
+    expect(card(1).querySelector('[role=alert]').hidden).toBe(true);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('an older refresh arriving after a newer one changes nothing', async () => {
+    await loaded(null, [idea(1, 'One', { votes: 2 }), idea(2, 'Two', { votes: 1 })]);
+    await signIn('a@example.com');
+    await signOut();
+    await signIn('b@example.com');
+    expect(listGets()).toHaveLength(3);
+    answer(lists[2], 200, [idea(1, 'One', { votes: 10, voted: true }), idea(2, 'Two', { votes: 1 })]);
+    await flush();
+    answer(lists[1], 200, [idea(1, 'One', { votes: 3 }), idea(2, 'Two', { votes: 8, voted: true })]);
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['10 votes', 'true']);
+    expect([countOf(2), pressedOf(2)]).toEqual(['1 vote', 'false']);
+  });
+
+  it('the first list load, sent before signing in, builds the cards with their counts and none pressed', async () => {
+    start();
+    answer(me[0], 200, { email: null });
+    await flush();
+    await signIn('me@example.com');
+    expect(listGets()).toHaveLength(2);
+    answer(lists[0], 200, [idea(2, 'Two', { votes: 3, voted: true }), idea(1, 'One', { votes: 1, voted: true })]);
+    await flush();
+    expect(order()).toEqual(['2', '1']);
+    expect([countOf(2), countOf(1)]).toEqual(['3 votes', '1 vote']);
+    expect(pressedIds()).toEqual([]);
+    answer(lists[1], 200, [idea(2, 'Two', { votes: 3 }), idea(1, 'One', { votes: 2, voted: true })]);
+    await flush();
+    expect(pressedIds()).toEqual(['1']);
+    expect(countOf(1)).toBe('2 votes');
+  });
+
+  it('a first list load sent before signing in and answered after the refresh keeps the refresh\'s states', async () => {
+    start();
+    answer(me[0], 200, { email: null });
+    await flush();
+    await signIn('me@example.com');
+    answer(lists[1], 200, [idea(2, 'Two', { votes: 4 }), idea(1, 'One', { votes: 2, voted: true })]);
+    await flush();
+    answer(lists[0], 200, [idea(2, 'Two', { votes: 3, voted: true }), idea(1, 'One', { votes: 1 })]);
+    await flush();
+    expect(order()).toEqual(['2', '1']);
+    expect(pressedIds()).toEqual(['1']);
+    expect([countOf(2), countOf(1)]).toEqual(['4 votes', '2 votes']);
+  });
+
+  it('a first list load answered after a first /api/me that turns out signed in shows none pressed until the refresh', async () => {
+    start();
+    answer(me[0], 200, { email: 'me@example.com' });
+    await flush();
+    expect(listGets()).toHaveLength(2);
+    answer(lists[0], 200, [idea(2, 'Two', { votes: 3, voted: true }), idea(1, 'One', { votes: 1, voted: true })]);
+    await flush();
+    expect(pressedIds()).toEqual([]);
+    answer(lists[1], 200, [idea(2, 'Two', { votes: 3, voted: true }), idea(1, 'One', { votes: 1 })]);
+    await flush();
+    expect(pressedIds()).toEqual(['2']);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('a vote out on one card does not stop another card from updating or cause any extra GET /api/ideas', async () => {
+    await loaded(null, [idea(2, 'Two', { votes: 1 }), idea(1, 'One', { votes: 4 })]);
+    await signIn('me@example.com');
+    await clickVote(1);
+    expect(voteButton(1).disabled).toBe(true);
+    answer(lists[1], 200, [idea(2, 'Two', { votes: 5, voted: true }), idea(1, 'One', { votes: 9, voted: true })]);
+    await flush();
+    expect([countOf(2), pressedOf(2), voteButton(2).disabled]).toEqual(['5 votes', 'true', false]);
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['4 votes', 'false', true]);
+    answer(votes[0], 200, { votes: 5, voted: true });
+    await flush();
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['5 votes', 'true', false]);
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it.each([
+    ['server error', (call) => answer(call, 500, {})],
+    ['network error', (call) => call.reject(new Error('offline'))],
+    ['401', (call) => answer(call, 401, { error: 'Sign in to vote.' })],
+  ])('a failed vote (%s) keeps its pre-click state through a snapshot that arrived while it was out', async (name, fail) => {
+    await loaded(null, [idea(1, 'One', { votes: 4 })]);
+    await signIn('me@example.com');
+    await clickVote(1);
+    answer(lists[1], 200, [idea(1, 'One', { votes: 7, voted: true })]);
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['4 votes', 'false']);
+    fail(votes[0]);
+    await flush();
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['4 votes', 'false', false]);
+    expect(card(1).querySelector('[role=alert]').hidden).toBe(name === '401');
+    expect(listGets()).toHaveLength(2);
+  });
+
+  it('a vote out from an earlier account does not stop the new account\'s refresh from updating that card', async () => {
+    await loaded('a@example.com', [idea(1, 'One', { votes: 4 })]);
+    answer(lists[1], 200, [idea(1, 'One', { votes: 4 })]);
+    await flush();
+    await clickVote(1);
+    await signOut();
+    await signIn('b@example.com');
+    expect(voteButton(1).disabled).toBe(false);
+    answer(lists[2], 200, [idea(1, 'One', { votes: 6, voted: true })]);
+    await flush();
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['6 votes', 'true', false]);
+    answer(votes[0], 200, { votes: 5, voted: false });
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['6 votes', 'true']);
+    // The new account can vote on it at once; the old answer never clears it.
+    await clickVote(1);
+    expect(votes).toHaveLength(2);
+    expect(voteButton(1).disabled).toBe(true);
+    answer(votes[1], 200, { votes: 5, voted: false });
+    await flush();
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['5 votes', 'false', false]);
+  });
+});
+
 describe('account bar', () => {
   const win = () => doc.defaultView;
   const click = (id) => $(id).dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
