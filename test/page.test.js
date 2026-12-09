@@ -703,8 +703,8 @@ describe('votes on cards', () => {
 
   it.each([
     ['vote', { votes: 4, voted: false }, 'POST', '4 votes', 'false'],
-    // The 401 signs the bar out, and a signed-out page shows nothing pressed.
-    ['unvote', { votes: 6, voted: true }, 'DELETE', '6 votes', 'false'],
+    // The failed removal keeps the card pressed while sign-in opens.
+    ['unvote', { votes: 6, voted: true }, 'DELETE', '6 votes', 'true'],
     ['vote on a 1-vote idea', { votes: 1, voted: false }, 'POST', '1 vote', 'false'],
   ])('a 401 while the bar still shows signed in (%s) signs the bar out, opens sign-in and keeps the count', async (_n, state, method, label, pressed) => {
     const changes = [];
@@ -1057,6 +1057,30 @@ describe('votes follow the account', () => {
     expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['4 votes', 'false', false]);
     expect(card(1).querySelector('[role=alert]').hidden).toBe(name === '401');
     expect(listGets()).toHaveLength(2);
+  });
+
+  it('an unvote answered 401 keeps the pre-click count and pressed state through a snapshot that arrived while it was out', async () => {
+    await loaded(null, [idea(1, 'One', { votes: 5 })]);
+    await signIn('me@example.com');
+    // Vote first (the sign-in refresh lists[1] stays unanswered), then unvote.
+    await clickVote(1);
+    answer(votes[0], 200, { votes: 6, voted: true });
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['6 votes', 'true']);
+    await clickVote(1);
+    expect(votes[1].init.method).toBe('DELETE');
+    expect(voteButton(1).disabled).toBe(true);
+    // The refresh is answered while the unvote is out: the card is held back.
+    answer(lists[1], 200, [idea(1, 'One', { votes: 2, voted: false })]);
+    await flush();
+    expect([countOf(1), pressedOf(1)]).toEqual(['6 votes', 'true']);
+    answer(votes[1], 401, { error: 'Sign in to vote.' });
+    await flush();
+    expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['6 votes', 'true', false]);
+    expect($('account-signed-out').hidden).toBe(false);
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-form-title').textContent).toBe('Sign in');
+    expect($('account-message').textContent).toBe('Sign in to vote.');
   });
 
   it('a vote out from an earlier account does not stop the new account\'s refresh from updating that card', async () => {
