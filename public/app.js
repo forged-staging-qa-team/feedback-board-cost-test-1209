@@ -47,7 +47,7 @@ const votingByDoc = new WeakMap();
 
 function votingFor(doc) {
   if (!votingByDoc.has(doc)) {
-    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, fetchImpl: null, started: false, listStarted: false });
+    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, loadToken: 0, fetchImpl: null, started: false, listStarted: false });
   }
   return votingByDoc.get(doc);
 }
@@ -128,13 +128,14 @@ function accountChanged(doc, signedIn) {
 
 // Updates counts and pressed states in place, by id. It never adds, removes,
 // reorders or re-renders cards, and a failure leaves the cards as they are,
-// with no message and no retry.
+// with no message and no retry. Its order does not matter, so it always asks
+// for the default one.
 async function refreshVotes(doc) {
   const voting = votingFor(doc);
   const snapshot = nextSnapshot(doc);
   let ideas;
   try {
-    const response = await voting.fetchImpl('/api/ideas');
+    const response = await voting.fetchImpl(listUrl('votes'));
     if (response.status !== 200) return;
     ideas = await response.json();
   } catch {
@@ -303,12 +304,25 @@ function refreshIdeaSection(doc) {
   if (state === 'failed') error.textContent = LOAD_ERROR;
 }
 
-export function initIdeaList(doc, fetchImpl) {
-  const { list } = ideaSection(doc);
-  startVoting(doc, fetchImpl);
+// The list request for a sort order: "votes" (most votes first) or "new".
+function listUrl(sort) {
+  return `/api/ideas?sort=${sort}`;
+}
+
+// Loads the list in `sort` order. Every load (the first one and each switch)
+// takes the next load token; only the answer for the latest token may touch
+// the list or its messages, so a late answer from an earlier switch, success
+// or failure, is dropped whole. This token is separate from the vote epoch
+// and send order, which still decide what each answer does to a card.
+function loadList(doc, sort) {
   const voting = votingFor(doc);
-  voting.listStarted = true;
+  const { list } = ideaSection(doc);
+  voting.loadToken += 1;
+  const token = voting.loadToken;
   const snapshot = nextSnapshot(doc);
+  // Cards on the page when this load starts; any other card was posted while
+  // it was out and must survive whatever the answer lists.
+  const before = new Set(list.children);
   const finish = (state) => {
     list.dataset.state = state;
     refreshIdeaSection(doc);
@@ -318,33 +332,59 @@ export function initIdeaList(doc, fetchImpl) {
   return (async () => {
     let ideas;
     try {
-      const response = await fetchImpl('/api/ideas');
+      const response = await voting.fetchImpl(listUrl(sort));
       if (response.status !== 200) throw new Error('bad status');
       ideas = await response.json();
       if (!Array.isArray(ideas) || ideas.some((i) => !i || typeof i !== 'object')) throw new Error('bad body');
     } catch {
-      return finish('failed');
+      if (token === voting.loadToken) finish('failed');
+      return;
     }
-    // The server's order stands. Ideas posted while loading are already on
-    // the page: one the response includes is shown once, where the server
-    // put it, and one it misses is placed by its date among the rest.
-    // A card already on the page keeps its element, moved to the server's
-    // position, so a vote in flight on it still finds it.
-    const posted = [...list.children];
+    if (token !== voting.loadToken) return;
+    // The server's order stands. A card already on the page keeps its
+    // element, moved to the server's position, so a vote in flight on it
+    // still finds it. Ideas posted while loading are already on the page: one
+    // the response includes is shown once, where the server put it, and one
+    // it misses is placed by its date among the rest. A card from before this
+    // load that the answer no longer lists is removed.
+    const current = [...list.children];
     const kept = new Set();
     const shown = ideas.map((idea) => {
-      const existing = idea.id == null ? null : posted.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
+      const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
       if (!existing) return renderIdea(doc, idea, snapshot);
       kept.add(existing);
       paintVote(existing, applySnapshot(doc, idea, snapshot));
       return existing;
     });
     list.replaceChildren(...shown);
-    for (const item of posted) {
-      if (!kept.has(item)) insertInOrder(list, item);
+    for (const item of current) {
+      if (!kept.has(item) && !before.has(item)) insertInOrder(list, item);
     }
     finish('ready');
   })();
+}
+
+// The Most votes / Newest switch: pressing the option that is not pressed
+// presses it and reloads the list in that order; the pressed one does nothing.
+function startSortSwitch(doc) {
+  const group = doc.getElementById('sort-switch');
+  if (!group) return;
+  const options = [...group.querySelectorAll('button[data-sort]')];
+  for (const option of options) option.setAttribute('aria-pressed', String(option.dataset.sort === 'votes'));
+  group.addEventListener('click', (event) => {
+    const option = event.target?.closest?.('button[data-sort]');
+    if (!option || !group.contains(option) || option.getAttribute('aria-pressed') === 'true') return;
+    for (const other of options) other.setAttribute('aria-pressed', String(other === option));
+    loadList(doc, option.dataset.sort);
+  });
+}
+
+export function initIdeaList(doc, fetchImpl) {
+  startVoting(doc, fetchImpl);
+  const voting = votingFor(doc);
+  voting.listStarted = true;
+  startSortSwitch(doc);
+  return loadList(doc, 'votes');
 }
 
 export function initIdeaForm(doc, fetchImpl) {
