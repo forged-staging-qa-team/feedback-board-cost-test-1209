@@ -14,7 +14,15 @@ export function countLabel(n) {
   return n === 1 ? '1 idea' : `${n} ideas`;
 }
 
+// "0 votes", "1 vote", "N votes" for any nonnegative whole number (number or
+// bigint, any size). Missing, negative, fractional or non-numeric values read
+// "0 votes". Large numbers are written out in full, never in exponent form.
 export function votesLabel(n) {
-  const v = Number.isSafeInteger(n) && n > 0 ? n : 0;
-  return v === 1 ? '1 vote' : `${v} votes`;
+  let digits = '0';
+  if (typeof n === 'bigint') {
+    if (n > 0n) digits = n.toString();
+  } else if (typeof n === 'number' && Number.isInteger(n) && n > 0) {
+    digits = BigInt(n).toString();
+  }
+  return digits === '1' ? '1 vote' : `${digits} votes`;
 }
