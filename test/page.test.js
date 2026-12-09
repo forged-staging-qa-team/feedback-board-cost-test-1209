@@ -6,7 +6,7 @@ import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { postedLabel } from '../public/format.js';
 import { TITLE_MAX, DESCRIPTION_MAX } from '../public/validate.js';
-import { initIdeaForm, initIdeaList, initAccountBar, openSignInForm } from '../public/app.js';
+import { initIdeaForm, initIdeaList, initAccountBar, openSignInForm, isSignedIn, onUserChange } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 
@@ -584,6 +584,45 @@ describe('account bar', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/signout', expect.objectContaining({ method: 'POST' }));
     expect(visible('account-signed-out')).toBe(true);
     expect(visible('account-signed-in')).toBe(false);
+  });
+
+  it('tells listeners once per real change and keeps isSignedIn in step', async () => {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url) => {
+      if (url === '/api/me') return reply(200, { email: null })();
+      if (url === '/api/signup') return reply(201, { email: 'a@b.co' })();
+      if (url === '/api/signin') return reply(200, { email: 'a@b.co' })();
+      if (url === '/api/signout') return Promise.resolve({ status: 204 });
+      return reply(500, {})();
+    });
+    bar = initAccountBar(doc, fetchMock);
+    const calls = [];
+    const seen = [];
+    bar.onUserChange(() => { throw new Error('boom'); });
+    bar.onUserChange((signedIn, gen) => { calls.push([signedIn, gen]); seen.push([bar.isSignedIn(), isSignedIn(doc)]); });
+    expect(bar.isSignedIn()).toBe(false);
+    await bar.ready;
+    expect(calls.map((c) => c[0])).toEqual([false]);
+    click('create-account-button');
+    typeAccount('a@b.co', 'longenough1');
+    await submitAccount();
+    expect(calls.map((c) => c[0])).toEqual([false, true]);
+    expect(bar.isSignedIn()).toBe(true);
+    click('sign-out-button');
+    await flush();
+    expect(calls.map((c) => c[0])).toEqual([false, true, false]);
+    click('sign-in-button');
+    typeAccount('a@b.co', 'longenough1');
+    await submitAccount();
+    expect(calls.map((c) => c[0])).toEqual([false, true, false, true]);
+    expect(seen).toEqual([[false, false], [true, true], [false, false], [true, true]]);
+    const gens = calls.map((c) => c[1]);
+    expect(gens).toEqual([...gens].sort((a, b) => a - b));
+    expect(new Set(gens).size).toBe(4);
+    expect(visible('account-signed-in')).toBe(true);
+    expect(fetchMock.mock.calls.filter(([u]) => u === '/api/me')).toHaveLength(1);
+    expect(onUserChange(doc, () => {})).toBeTypeOf('function');
   });
 
   it('keeps the bar signed in and says so when sign-out fails', async () => {

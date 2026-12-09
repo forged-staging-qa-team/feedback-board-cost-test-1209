@@ -262,6 +262,16 @@ export function openSignInForm(doc, message) {
 // The bar under the heading: signed-out buttons, an inline sign-in / sign-up
 // form, and the signed-in email with Sign out. It never reads or changes the
 // idea form. Returns { ready, openSignIn, openCreateAccount, cancel }.
+export function isSignedIn(doc) {
+  return accountBars.get(doc)?.isSignedIn() ?? false;
+}
+
+// Subscribes to sign-in changes on a page whose account bar is set up.
+// Returns an unsubscribe function (a no-op without a bar).
+export function onUserChange(doc, listener) {
+  return accountBars.get(doc)?.onUserChange(listener) ?? (() => {});
+}
+
 export function initAccountBar(doc, fetchImpl) {
   const el = (id) => doc.getElementById(id);
   const signedOut = el('account-signed-out');
@@ -292,6 +302,9 @@ export function initAccountBar(doc, fetchImpl) {
   // never undoes a sign-in, sign-up or sign-out that finished first.
   let userGeneration = 0;
   let pending = false;
+  let currentEmail = null;
+  let applied = false;
+  const listeners = new Set();
 
   function show(node, text) {
     node.textContent = text ?? '';
@@ -317,11 +330,23 @@ export function initAccountBar(doc, fetchImpl) {
   function setUser(email) {
     const known = typeof email === 'string' && email !== '';
     userGeneration += 1;
+    const next = known ? email : null;
+    const changed = !applied || next !== currentEmail;
+    applied = true;
+    currentEmail = next;
     emailText.textContent = known ? email : '';
     signedIn.hidden = !known;
     signedOut.hidden = known;
     if (known) closeForm();
     show(barStatus, '');
+    if (!changed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener(known, userGeneration);
+      } catch {
+        // A broken listener never breaks the bar.
+      }
+    }
   }
 
   function resetSubmit() {
@@ -465,6 +490,11 @@ export function initAccountBar(doc, fetchImpl) {
     openSignIn: (text) => open('signin', text, signInButton),
     openCreateAccount: (text) => open('signup', text, createButton),
     cancel,
+    isSignedIn: () => currentEmail !== null,
+    onUserChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     ready: null,
   };
   accountBars.set(doc, controller);
