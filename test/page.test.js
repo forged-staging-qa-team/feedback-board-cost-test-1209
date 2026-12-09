@@ -1484,6 +1484,154 @@ describe('sort switch', () => {
     expect($('ideas-count').textContent).toBe('4 ideas');
   });
 
+  // Placing a new post: by the pressed sort, scrolled into view, announced.
+  describe('placing a new post', () => {
+    // Cards by votes: 4 (7 votes, old), 5 (3 votes, old), 6 (0 votes, newer), 7 (0 votes, oldest).
+    const LIST = [
+      idea(4, 'Four', { votes: 7, created_at: '2020-04-10T12:00:00.000Z' }),
+      idea(5, 'Five', { votes: 3, created_at: '2020-04-11T12:00:00.000Z' }),
+      idea(6, 'Six', { created_at: '2020-04-13T12:00:00.000Z' }),
+      idea(7, 'Seven', { created_at: '2020-04-12T12:00:00.000Z' }),
+    ];
+    const NEW_ORDER = [LIST[2], LIST[3], LIST[1], LIST[0]];
+    const mine = (id = 9, at = '2020-04-20T12:00:00.000Z') => idea(id, 'Mine', { created_at: at });
+    let scrolls;
+    beforeEach(() => { scrolls = null; });
+    async function post(body, status = 201) {
+      if (!scrolls) stubScroll();
+      type('title', 'Mine');
+      type('description', 'd');
+      $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+      await flush();
+      answer(posts[posts.length - 1], status, body);
+      await flush();
+    }
+    // jsdom has no layout and no scrollIntoView: stub it once the page exists.
+    const stubScroll = () => {
+      scrolls = [];
+      win().HTMLElement.prototype.scrollIntoView = function scrollIntoView(arg) { scrolls.push({ id: this.dataset.id, arg }); };
+    };
+
+    it('under Most votes the post lands after ideas with votes and first among the 0-vote ideas', async () => {
+      await loaded(null, LIST);
+      expect(order()).toEqual(['4', '5', '6', '7']);
+      await post(mine());
+      expect(order()).toEqual(['4', '5', '9', '6', '7']);
+      expect($('ideas-count').textContent).toBe('5 ideas');
+    });
+
+    it('under Most votes a post older than the 0-vote ideas still lands after the ideas with votes', async () => {
+      await loaded(null, LIST);
+      await post(mine(9, '2020-04-01T12:00:00.000Z'));
+      expect(order()).toEqual(['4', '5', '6', '7', '9']);
+    });
+
+    it('uses the vote total a card currently shows, not the one from the last load', async () => {
+      await loaded('me@example.com', LIST);
+      voteButton(6).click();
+      await flush();
+      answer(votes[0], 200, { votes: 1, voted: true });
+      await flush();
+      expect(countOf(6)).toBe('1 vote');
+      expect(order()).toEqual(['4', '5', '6', '7']);
+      await post(mine());
+      expect(order()).toEqual(['4', '5', '6', '9', '7']);
+    });
+
+    it('under Newest the post lands at the top and no other card moves', async () => {
+      await loaded(null, LIST);
+      await press('Newest');
+      answer(lists[1], 200, NEW_ORDER);
+      await flush();
+      const others = [...$('ideas-list').children];
+      await post(mine());
+      expect(order()).toEqual(['9', '6', '7', '5', '4']);
+      expect([...$('ideas-list').children].slice(1)).toEqual(others);
+    });
+
+    it('a post made while a switch to Newest is loading lands by Newest and appears once', async () => {
+      await loaded(null, LIST);
+      await press('Newest');
+      await post(mine());
+      answer(lists[1], 200, NEW_ORDER);
+      await flush();
+      expect(order()).toEqual(['9', '6', '7', '5', '4']);
+    });
+
+    it('a post made while a switch to Most votes is loading lands by Most votes', async () => {
+      await loaded(null, LIST);
+      await press('Newest');
+      answer(lists[1], 200, NEW_ORDER);
+      await flush();
+      await press('Most votes');
+      await post(mine());
+      answer(lists[2], 200, LIST);
+      await flush();
+      expect(order()).toEqual(['4', '5', '9', '6', '7']);
+    });
+
+    it('a post made during the first load, missing from the answer, lands by Most votes', async () => {
+      start();
+      answer(me[0], 200, { email: null });
+      await flush();
+      await post(mine());
+      answer(lists[0], 200, LIST);
+      await flush();
+      expect(order()).toEqual(['4', '5', '9', '6', '7']);
+      expect($('ideas-list').querySelectorAll('li[data-id="9"]')).toHaveLength(1);
+    });
+
+    it('scrolls the new card into view smoothly and says so in a polite live region', async () => {
+      await loaded(null, LIST);
+      await post(mine());
+      expect(scrolls).toHaveLength(1);
+      expect(scrolls[0].id).toBe('9');
+      expect(scrolls[0].arg.behavior).toBe('smooth');
+      const live = $('form-announce');
+      expect(live.textContent).toBe('Idea posted.');
+      expect(live.getAttribute('role')).toBe('status');
+      expect(live.children).toHaveLength(0);
+      expect(live.closest('#idea-form')).not.toBeNull();
+    });
+
+    it('does not scroll smoothly when the visitor asked for reduced motion', async () => {
+      await loaded(null, LIST);
+      win().matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+      await post(mine());
+      expect(scrolls).toHaveLength(1);
+      expect(scrolls[0].arg.behavior).toBe('auto');
+    });
+
+    it('keeps keyboard focus in the form', async () => {
+      await loaded(null, LIST);
+      type('title', 'Mine');
+      type('description', 'd');
+      $('description').focus();
+      $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+      await flush();
+      answer(posts[0], 201, mine());
+      await flush();
+      expect(doc.activeElement).toBe($('description'));
+    });
+
+    it('a failed post shows no live message and scrolls nothing; the next success sets it again', async () => {
+      await loaded(null, LIST);
+      await post({}, 500);
+      expect($('form-announce').textContent).toBe('');
+      expect(scrolls).toHaveLength(0);
+      await post(mine());
+      expect($('form-announce').textContent).toBe('Idea posted.');
+      type('title', 'Again');
+      type('description', 'd');
+      $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+      await flush();
+      expect($('form-announce').textContent).toBe('');
+      answer(posts[2], 500, {});
+      await flush();
+      expect($('form-announce').textContent).toBe('');
+    });
+  });
+
   it('the sign-in refresh after a switch to Newest keeps the newest-first order', async () => {
     await loaded();
     await press('Newest');
