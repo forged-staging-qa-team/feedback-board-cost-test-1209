@@ -329,7 +329,10 @@ describe('idea list', () => {
     expect(visible('ideas-empty')).toBe(false);
     expect(visible('ideas-error')).toBe(false);
     expect(visible('ideas-loading')).toBe(false);
-    expect($('ideas-list').closest('section').querySelector('button')).toBeNull();
+    // No Load more or paging button: the only buttons are the cards' Vote buttons.
+    const buttons = [...$('ideas-list').closest('section').querySelectorAll('button')];
+    expect(buttons).toHaveLength(3);
+    expect(buttons.every((b) => b.classList.contains('vote'))).toBe(true);
   });
 
   it('shows the date without a year for the current year', async () => {
@@ -803,5 +806,262 @@ describe('account bar', () => {
     const res = await agent.post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1').send({ email: 'z@example.com', password: 'longenough1' });
     expect(res.status).toBe(201);
     expect((await agent.get('/api/me')).body).toEqual({ email: 'z@example.com' });
+  });
+});
+
+describe('voting on idea cards', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const win = () => doc.defaultView;
+  const click = (el) => el.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+  const cards = () => [...$('ideas-list').querySelectorAll('li')];
+  const voteButton = (i) => cards()[i].querySelector('button.vote');
+  const totals = () => cards().map((c) => c.querySelector('.votes').textContent);
+  const pressed = () => cards().map((c) => c.querySelector('button.vote').getAttribute('aria-pressed'));
+  const idea = (id, votes, voted = false) => ({ id, title: `Idea ${id}`, description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes, voted });
+  const json = (status, body) => ({ status, json: () => Promise.resolve(body) });
+  // Every call is answered by `routes`: a function of (url, init), or a queue of deferred answers.
+  async function start({ me = null, ideas, vote }) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    const state = { me, ideas };
+    fetchMock = vi.fn((url, init) => {
+      if (url === '/api/me') return Promise.resolve(json(200, { email: state.me }));
+      if (url === '/api/ideas' && !init) return Promise.resolve(json(200, state.ideas));
+      if (url === '/api/signin') { state.me = 'me@example.com'; return Promise.resolve(json(200, { email: 'me@example.com' })); }
+      if (url === '/api/signout') { state.me = null; return Promise.resolve({ status: 204, json: () => Promise.resolve(null) }); }
+      if (/^\/api\/ideas\/\d+\/vote$/.test(url)) return vote(url, init, state);
+      return Promise.resolve(json(500, {}));
+    });
+    initIdeaForm(doc, fetchMock);
+    const bar = initAccountBar(doc, fetchMock);
+    await Promise.all([initIdeaList(doc, fetchMock), bar.ready]);
+    return state;
+  }
+  const voteCalls = () => fetchMock.mock.calls.filter(([u]) => /\/vote$/.test(u));
+  const ideasGets = () => fetchMock.mock.calls.filter(([u, init]) => u === '/api/ideas' && !init);
+
+  it('shows every card total with the right label and a Vote button, signed in or out', async () => {
+    await start({ ideas: [idea(3, 0), idea(2, 1), idea(1, 7), { id: 0.5, title: 'x', description: 'y', votes: 'many' }] });
+    expect(totals()).toEqual(['0 votes', '1 vote', '7 votes', '0 votes']);
+    expect(cards().map((c) => c.querySelector('button.vote').textContent)).toEqual(['Vote', 'Vote', 'Vote', 'Vote']);
+    expect(pressed()).toEqual(['false', 'false', 'false', 'false']);
+    expect(voteButton(0).getAttribute('aria-label')).toBe('Vote for Idea 3');
+  });
+
+  it('shows a freshly posted idea with 0 votes and a Vote button', async () => {
+    await start({ ideas: [] });
+    fetchMock.mockImplementationOnce(() => Promise.resolve(json(201, { id: 5, title: 'New', description: 'd', created_at: '2021-01-01T00:00:00.000Z', votes: 0, voted: false })));
+    $('title').value = 'New';
+    $('description').value = 'd';
+    $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    expect(totals()).toEqual(['0 votes']);
+    expect(voteButton(0).textContent).toBe('Vote');
+  });
+
+  it('signed out: clicking Vote sends nothing and opens sign-in with the message', async () => {
+    await start({ ideas: [idea(1, 2)] });
+    const before = fetchMock.mock.calls.length;
+    click(voteButton(0));
+    await tick();
+    expect(fetchMock.mock.calls.length).toBe(before);
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-form-title').textContent).toBe('Sign in');
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect(totals()).toEqual(['2 votes']);
+  });
+
+  it('signed in: vote and unvote follow the server answer in place, without moving or re-fetching', async () => {
+    await start({
+      me: 'me@example.com',
+      ideas: [idea(2, 5), idea(1, 0)],
+      vote: (url, init) => Promise.resolve(init.method === 'POST' ? json(200, { votes: 6, voted: true }) : json(200, { votes: 5, voted: false })),
+    });
+    const second = cards()[1];
+    const first = cards()[0];
+    click(voteButton(1));
+    await tick();
+    expect(voteCalls()).toHaveLength(1);
+    expect(voteCalls()[0][0]).toBe('/api/ideas/1/vote');
+    expect(voteCalls()[0][1]).toEqual({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    expect(totals()).toEqual(['5 votes', '6 votes']);
+    expect(pressed()).toEqual(['false', 'true']);
+    expect(voteButton(1).textContent).toBe('Voted');
+    click(voteButton(1));
+    await tick();
+    expect(voteCalls()[1][1].method).toBe('DELETE');
+    expect(totals()).toEqual(['5 votes', '5 votes']);
+    expect(pressed()).toEqual(['false', 'false']);
+    // Same elements, same order, no list reload.
+    expect(cards()[0]).toBe(first);
+    expect(cards()[1]).toBe(second);
+    expect(ideasGets()).toHaveLength(1);
+  });
+
+  it('a double click sends one request and the button is disabled meanwhile', async () => {
+    let answer;
+    await start({ me: 'me@example.com', ideas: [idea(1, 0)], vote: () => new Promise((r) => { answer = r; }) });
+    click(voteButton(0));
+    click(voteButton(0));
+    expect(voteButton(0).disabled).toBe(true);
+    expect(voteCalls()).toHaveLength(1);
+    answer(json(200, { votes: 1, voted: true }));
+    await tick();
+    expect(voteButton(0).disabled).toBe(false);
+    expect(totals()).toEqual(['1 vote']);
+  });
+
+  it.each([[500], [403], [404]])('a %i keeps the count and state, shows an alert and re-enables the button', async (status) => {
+    await start({ me: 'me@example.com', ideas: [idea(1, 3, true)], vote: () => Promise.resolve(json(status, {})) });
+    click(voteButton(0));
+    await tick();
+    const alert = cards()[0].querySelector('[role=alert]');
+    expect(alert.textContent).toBe("Couldn't save your vote. Please try again.");
+    expect(alert.hidden).toBe(false);
+    expect(totals()).toEqual(['3 votes']);
+    expect(pressed()).toEqual(['true']);
+    expect(voteButton(0).disabled).toBe(false);
+  });
+
+  it('a network error shows the alert, and the next success clears it', async () => {
+    let fail = true;
+    await start({
+      me: 'me@example.com',
+      ideas: [idea(1, 3)],
+      vote: () => (fail ? Promise.reject(new Error('down')) : Promise.resolve(json(200, { votes: 4, voted: true }))),
+    });
+    click(voteButton(0));
+    await tick();
+    expect(cards()[0].querySelector('[role=alert]').hidden).toBe(false);
+    expect(totals()).toEqual(['3 votes']);
+    fail = false;
+    click(voteButton(0));
+    await tick();
+    expect(cards()[0].querySelector('[role=alert]').hidden).toBe(true);
+    expect(totals()).toEqual(['4 votes']);
+  });
+
+  it('a 200 with a malformed body counts as a failure', async () => {
+    await start({ me: 'me@example.com', ideas: [idea(1, 3)], vote: () => Promise.resolve(json(200, { votes: 'x' })) });
+    click(voteButton(0));
+    await tick();
+    expect(totals()).toEqual(['3 votes']);
+    expect(cards()[0].querySelector('[role=alert]').hidden).toBe(false);
+  });
+
+  it('a 401 opens sign-in with the message, leaves the count and shows the signed-out bar', async () => {
+    await start({ me: 'me@example.com', ideas: [idea(1, 3)], vote: () => Promise.resolve(json(401, { error: 'Sign in to vote.' })) });
+    click(voteButton(0));
+    await tick();
+    expect($('account-form').hidden).toBe(false);
+    expect($('account-message').textContent).toBe('Sign in to vote.');
+    expect($('account-signed-out').hidden).toBe(false);
+    expect(totals()).toEqual(['3 votes']);
+    expect(cards()[0].querySelector('[role=alert]').hidden).toBe(true);
+    expect(voteButton(0).disabled).toBe(false);
+  });
+
+  it('signing in refreshes counts and pressed states in place, without reordering', async () => {
+    const state = await start({ ideas: [idea(2, 4), idea(1, 2)] });
+    const before = cards();
+    state.ideas = [idea(2, 4), idea(1, 2, true)];
+    $('sign-in-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
+    $('account-email-input').value = 'me@example.com';
+    $('account-password').value = 'longenough1';
+    $('account-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    expect(ideasGets()).toHaveLength(2);
+    expect(pressed()).toEqual(['false', 'true']);
+    expect(cards()).toEqual(before);
+    expect(cards()[0]).toBe(before[0]);
+    // Signing out refreshes again and nothing stays pressed.
+    state.ideas = [idea(2, 4), idea(1, 2, false)];
+    click($('sign-out-button'));
+    await tick();
+    await tick();
+    expect(ideasGets()).toHaveLength(3);
+    expect(pressed()).toEqual(['false', 'false']);
+  });
+
+  it('after sign-out nothing is pressed even if the refresh fails', async () => {
+    const state = await start({ me: 'me@example.com', ideas: [idea(1, 2, true)] });
+    expect(pressed()).toEqual(['true']);
+    state.ideas = null;
+    fetchMock.mockImplementation((url, init) => {
+      if (url === '/api/signout') return Promise.resolve({ status: 204, json: () => Promise.resolve(null) });
+      return Promise.reject(new Error('down'));
+    });
+    click($('sign-out-button'));
+    await tick();
+    await tick();
+    expect(pressed()).toEqual(['false']);
+    expect(totals()).toEqual(['2 votes']);
+  });
+
+  it('a vote answer that arrives after sign-out does not change the card', async () => {
+    let answer;
+    await start({ me: 'me@example.com', ideas: [idea(1, 2)], vote: () => new Promise((r) => { answer = r; }) });
+    click(voteButton(0));
+    click($('sign-out-button'));
+    await tick();
+    await tick();
+    answer(json(200, { votes: 3, voted: true }));
+    await tick();
+    expect(totals()).toEqual(['2 votes']);
+    expect(pressed()).toEqual(['false']);
+    expect(voteButton(0).disabled).toBe(false);
+  });
+
+  it('an older refresh arriving after a newer one does not overwrite it', async () => {
+    const state = await start({ ideas: [idea(1, 0)] });
+    const pendingLists = [];
+    fetchMock.mockImplementation((url, init) => {
+      if (url === '/api/ideas' && !init) return new Promise((r) => pendingLists.push(r));
+      if (url === '/api/signin') return Promise.resolve(json(200, { email: 'me@example.com' }));
+      if (url === '/api/signout') return Promise.resolve({ status: 204, json: () => Promise.resolve(null) });
+      return Promise.resolve(json(500, {}));
+    });
+    $('sign-in-button').dispatchEvent(new (win().MouseEvent)('click', { bubbles: true }));
+    $('account-email-input').value = 'me@example.com';
+    $('account-password').value = 'longenough1';
+    $('account-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    click($('sign-out-button'));
+    await tick();
+    expect(pendingLists).toHaveLength(2);
+    pendingLists[1](json(200, [idea(1, 5, false)]));
+    await tick();
+    pendingLists[0](json(200, [idea(1, 9, true)]));
+    await tick();
+    expect(totals()).toEqual(['5 votes']);
+    expect(pressed()).toEqual(['false']);
+    expect(state).toBeTruthy();
+  });
+
+  it('a refresh sent before a vote answered does not overwrite that vote', async () => {
+    let answerVote;
+    await start({ me: 'me@example.com', ideas: [idea(1, 1)], vote: () => new Promise((r) => { answerVote = r; }) });
+    const pendingLists = [];
+    const voteImpl = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((url, init) => {
+      if (url === '/api/ideas' && !init) return new Promise((r) => pendingLists.push(r));
+      return voteImpl(url, init);
+    });
+    // A sign-in change starts a refresh; a vote then starts and is answered first.
+    doc.dispatchEvent(new (win().CustomEvent)('accountchange'));
+    click(voteButton(0));
+    answerVote(json(200, { votes: 2, voted: true }));
+    await tick();
+    pendingLists[0](json(200, [idea(1, 1, false)]));
+    await tick();
+    expect(totals()).toEqual(['2 votes']);
+    expect(pressed()).toEqual(['true']);
+  });
+
+  it('renders titles as text in the accessible name', async () => {
+    await start({ ideas: [{ ...idea(1, 0), title: '<b>x</b>' }] });
+    expect(voteButton(0).getAttribute('aria-label')).toBe('Vote for <b>x</b>');
+    expect(cards()[0].querySelector('b')).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { postedLabel, countLabel } from '../public/format.js';
+import { postedLabel, countLabel, votesLabel } from '../public/format.js';
 
 // Local-time dates, so results do not depend on the machine's time zone.
 const iso = (y, m, d) => new Date(y, m - 1, d, 12).toISOString();
@@ -31,5 +31,14 @@ describe('countLabel', () => {
     expect(countLabel(0)).toBe('0 ideas');
     expect(countLabel(1)).toBe('1 idea');
     expect(countLabel(2)).toBe('2 ideas');
+  });
+});
+
+describe('votesLabel', () => {
+  it('pluralizes', () => {
+    expect(votesLabel(0)).toBe('0 votes');
+    expect(votesLabel(1)).toBe('1 vote');
+    expect(votesLabel(2)).toBe('2 votes');
+    expect(votesLabel(12)).toBe('12 votes');
   });
 });

@@ -109,3 +109,11 @@ button:disabled {
 #account-bar-status { margin: var(--space-2) 0 0; }
 button.secondary { color: var(--accent); background: var(--bg); }
 button.secondary:disabled { color: var(--accent-text); }
+
+.vote-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.votes { font-size: 0.875rem; font-weight: 600; color: var(--muted); }
+button.vote { color: var(--accent); background: var(--bg); }
+button.vote[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }
+button.vote:disabled { color: var(--accent-text); background: var(--muted); border-color: var(--muted); }
+.vote-row .vote-error { flex-basis: 100%; margin: 0; }
+.vote-row .vote-error[hidden] { display: none; }

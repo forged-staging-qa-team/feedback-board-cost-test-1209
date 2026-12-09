@@ -1,6 +1,6 @@
 import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
 import { validateAccount } from './account-validate.js';
-import { postedLabel, countLabel } from './format.js';
+import { postedLabel, countLabel, votesLabel } from './format.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
@@ -9,6 +9,11 @@ const FIELDS = [
 const GENERIC_ERROR = "Couldn't post your idea. Please try again.";
 const LOAD_ERROR = "Couldn't load ideas. Refresh to try again.";
 const EMPTY_MESSAGE = 'No ideas yet. Be the first to post one.';
+const VOTE_ERROR = "Couldn't save your vote. Please try again.";
+const SIGN_IN_TO_VOTE = 'Sign in to vote.';
+// Fired on the document by the account bar whenever someone signs in, signs
+// up or signs out (not for the first /api/me answer).
+const ACCOUNT_CHANGE = 'accountchange';
 
 // The list section keeps its load state in data-state on #ideas-list
 // ("loading" until the first response, then "ready" or "failed"), so the form
@@ -40,7 +45,146 @@ function renderIdea(doc, idea) {
     time.textContent = label;
     item.append(time);
   }
+  item.append(renderVoteRow(doc, idea));
   return item;
+}
+
+// A missing or invalid total shows as 0 votes.
+function voteCount(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function renderVoteRow(doc, idea) {
+  const row = doc.createElement('div');
+  const total = doc.createElement('span');
+  const button = doc.createElement('button');
+  row.className = 'vote-row';
+  total.className = 'votes';
+  button.type = 'button';
+  button.className = 'vote';
+  // The name stays the same whether or not the vote is on; aria-pressed says which.
+  button.setAttribute('aria-label', `Vote for ${idea.title}`);
+  const alert = doc.createElement('p');
+  alert.className = 'error vote-error';
+  alert.setAttribute('role', 'alert');
+  alert.hidden = true;
+  row.append(total, button, alert);
+  setVoteState(row, voteCount(idea.votes), idea.voted === true);
+  return row;
+}
+
+// Updates the total and the pressed look of one card in place.
+function setVoteState(scope, votes, voted) {
+  scope.querySelector('.votes').textContent = votesLabel(votes);
+  setPressed(scope.querySelector('button.vote'), voted);
+}
+
+function setPressed(button, voted) {
+  button.setAttribute('aria-pressed', voted ? 'true' : 'false');
+  button.textContent = voted ? 'Voted' : 'Vote';
+}
+
+const votingByDoc = new WeakMap();
+
+// One voting controller per page, shared by the list and the idea form (which
+// both render cards). It listens for clicks on the list and for the account
+// bar's sign-in changes, and holds no copy of the sign-in state: it asks the
+// account bar each time.
+function votingFor(doc, fetchImpl) {
+  let voting = votingByDoc.get(doc);
+  if (!voting) {
+    voting = createVoting(doc, fetchImpl);
+    votingByDoc.set(doc, voting);
+  }
+  return voting;
+}
+
+function createVoting(doc, fetchImpl) {
+  const { list } = ideaSection(doc);
+  // Counts sign-in changes: a vote or refresh that started before a change
+  // is out of date once it arrives.
+  let epoch = 0;
+  // Orders card updates: a refresh never overwrites a card a vote answered
+  // after the refresh was sent, and only the newest refresh is applied.
+  let clock = 0;
+  let refreshGeneration = 0;
+  const stamps = new WeakMap();
+
+  async function refresh() {
+    const generation = ++refreshGeneration;
+    const started = ++clock;
+    let ideas = null;
+    try {
+      const response = await fetchImpl('/api/ideas');
+      if (response.status !== 200) throw new Error('bad status');
+      ideas = await response.json();
+      if (!Array.isArray(ideas)) throw new Error('bad body');
+    } catch {
+      ideas = null;
+    }
+    if (generation !== refreshGeneration) return;
+    if (!ideas) {
+      // Counts stay as they are, but a signed-out page never shows a vote as on.
+      if (!accountBars.get(doc)?.isSignedIn()) {
+        for (const item of list.children) setPressed(item.querySelector('button.vote'), false);
+      }
+      return;
+    }
+    const byId = new Map(ideas.filter((i) => i && typeof i === 'object' && i.id != null).map((i) => [String(i.id), i]));
+    for (const item of list.children) {
+      const idea = byId.get(item.dataset.id);
+      if (!idea || (stamps.get(item) ?? 0) > started) continue;
+      setVoteState(item, voteCount(idea.votes), idea.voted === true);
+    }
+  }
+
+  doc.addEventListener(ACCOUNT_CHANGE, () => {
+    epoch += 1;
+    refresh();
+  });
+
+  async function vote(item, button) {
+    const bar = accountBars.get(doc);
+    if (!bar?.isSignedIn()) return openSignInForm(doc, SIGN_IN_TO_VOTE);
+    if (!item.dataset.id) return;
+    const alert = item.querySelector('.vote-error');
+    const voted = button.getAttribute('aria-pressed') === 'true';
+    const sentIn = epoch;
+    button.disabled = true;
+    alert.hidden = true;
+    alert.textContent = '';
+    try {
+      const response = await fetchImpl(`/api/ideas/${encodeURIComponent(item.dataset.id)}/vote`, {
+        method: voted ? 'DELETE' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (sentIn !== epoch) return;
+      if (response.status === 401) return bar.expireSession(SIGN_IN_TO_VOTE);
+      if (response.status !== 200) throw new Error('bad status');
+      const body = await response.json();
+      if (!body || typeof body !== 'object' || !Number.isInteger(body.votes) || body.votes < 0 || typeof body.voted !== 'boolean') {
+        throw new Error('bad body');
+      }
+      stamps.set(item, ++clock);
+      setVoteState(item, body.votes, body.voted);
+    } catch {
+      if (sentIn !== epoch) return;
+      alert.textContent = VOTE_ERROR;
+      alert.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  list.addEventListener('click', (event) => {
+    const button = event.target.closest?.('button.vote');
+    const item = button?.closest('li');
+    if (!button || !item || !list.contains(item) || button.disabled) return;
+    vote(item, button);
+  });
+
+  return { refresh, epoch: () => epoch };
 }
 
 // Newest first, ties by higher id first: the same order GET /api/ideas uses.
@@ -83,6 +227,7 @@ function refreshIdeaSection(doc) {
 
 export function initIdeaList(doc, fetchImpl) {
   const { list } = ideaSection(doc);
+  const voting = votingFor(doc, fetchImpl);
   const finish = (state) => {
     list.dataset.state = state;
     refreshIdeaSection(doc);
@@ -90,6 +235,7 @@ export function initIdeaList(doc, fetchImpl) {
   list.dataset.state = 'loading';
   refreshIdeaSection(doc);
   return (async () => {
+    const sentIn = voting.epoch();
     let ideas;
     try {
       const response = await fetchImpl('/api/ideas');
@@ -110,6 +256,9 @@ export function initIdeaList(doc, fetchImpl) {
       insertInOrder(list, item);
     }
     finish('ready');
+    // Someone signed in or out while the list was loading: its voted flags
+    // may belong to the old session.
+    if (voting.epoch() !== sentIn) voting.refresh();
   })();
 }
 
@@ -118,6 +267,7 @@ export function initIdeaForm(doc, fetchImpl) {
   const button = doc.getElementById('submit');
   const status = doc.getElementById('form-status');
   const list = doc.getElementById('ideas-list');
+  votingFor(doc, fetchImpl);
   const parts = FIELDS.map(({ name, max }) => ({
     name,
     max,
@@ -261,7 +411,8 @@ export function openSignInForm(doc, message) {
 
 // The bar under the heading: signed-out buttons, an inline sign-in / sign-up
 // form, and the signed-in email with Sign out. It never reads or changes the
-// idea form. Returns { ready, openSignIn, openCreateAccount, cancel }.
+// idea form. Returns { ready, openSignIn, openCreateAccount, cancel, isSignedIn,
+// expireSession }.
 export function initAccountBar(doc, fetchImpl) {
   const el = (id) => doc.getElementById(id);
   const signedOut = el('account-signed-out');
@@ -292,6 +443,7 @@ export function initAccountBar(doc, fetchImpl) {
   // never undoes a sign-in, sign-up or sign-out that finished first.
   let userGeneration = 0;
   let pending = false;
+  let currentEmail = null;
 
   function show(node, text) {
     node.textContent = text ?? '';
@@ -314,14 +466,19 @@ export function initAccountBar(doc, fetchImpl) {
     show(formStatus, '');
   }
 
-  function setUser(email) {
+  // announce tells the page (the vote buttons) that someone signed in or out;
+  // the first /api/me answer is not announced, since the list already came
+  // with the same cookie.
+  function setUser(email, announce = true) {
     const known = typeof email === 'string' && email !== '';
     userGeneration += 1;
+    currentEmail = known ? email : null;
     emailText.textContent = known ? email : '';
     signedIn.hidden = !known;
     signedOut.hidden = known;
     if (known) closeForm();
     show(barStatus, '');
+    if (announce) doc.dispatchEvent(new doc.defaultView.CustomEvent(ACCOUNT_CHANGE, { detail: { signedIn: known } }));
   }
 
   function resetSubmit() {
@@ -465,6 +622,13 @@ export function initAccountBar(doc, fetchImpl) {
     openSignIn: (text) => open('signin', text, signInButton),
     openCreateAccount: (text) => open('signup', text, createButton),
     cancel,
+    isSignedIn: () => currentEmail !== null,
+    // A vote answered 401: the session is gone, so the bar signs out and opens
+    // the sign-in form with the message.
+    expireSession(text) {
+      if (currentEmail !== null) setUser(null);
+      open('signin', text, signInButton);
+    },
     ready: null,
   };
   accountBars.set(doc, controller);
@@ -480,7 +644,7 @@ export function initAccountBar(doc, fetchImpl) {
     } catch {
       // Treated as signed out: the buttons still work.
     }
-    if (generation === userGeneration) setUser(email);
+    if (generation === userGeneration) setUser(email, false);
   })();
   return controller;
 }

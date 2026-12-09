@@ -13,3 +13,7 @@ export function postedLabel(createdAt, now = new Date()) {
 export function countLabel(n) {
   return n === 1 ? '1 idea' : `${n} ideas`;
 }
+
+export function votesLabel(n) {
+  return n === 1 ? '1 vote' : `${n} votes`;
+}
