@@ -37,7 +37,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
   const name = clean(settings?.companyName);
   const email = clean(settings?.contactEmail);
   const updated = lastUpdatedLabel(settings?.lastUpdated);
-  const mail = email ? `<a href="${escapeHtml(mailtoHref(email))}">${escapeHtml(email)}</a>` : '';
+  const mail = email ? `<a href="${escapeHtml(mailtoHref(email))}" class="contact-email">${escapeHtml(email)}</a>` : '';
 
   const sections = [];
   sections.push(`
@@ -58,7 +58,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>Why we collect it</h2>
     <ul>
       <li>Your email address and password let you sign in. Your email address is also shown to you in the account bar while you are signed in.</li>
-      <li>The time your account was created is stored with the account.</li>
+      <li>The time your account was created is stored as part of your account record. The app makes no other use of it today.</li>
       <li>The sign-in cookie keeps you signed in as you move around the page.</li>
       <li>Your network address is used only to limit repeated sign-up and sign-in attempts.</li>
       <li>Ideas are collected to show them on the page for everyone to read.</li>
@@ -72,7 +72,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <h2>How long we keep it</h2>
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
-      <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. An attempt the limit lets through is recorded even if the app then turns it down, for example for a wrong password. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
+      <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. Once an attempt is recorded, it stays recorded even if the app then turns it down, for example for a wrong password. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
       <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
     </ul>`);
 
