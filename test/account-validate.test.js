@@ -19,9 +19,16 @@ describe('validateAccount', () => {
     expect(validateAccount({ email: ok, password: '  abcdef' }).errors.password).toBeUndefined();
     expect(validateAccount({ email: ok, password: '      ' }).errors.password).toBeTruthy();
   });
+  it('returns the password exactly as typed', () => {
+    for (const p of [' abcdefgh ', '  abcdefgh', 'abcdefgh\t', '\nabcdefgh', '        ', 'Abc😀defgh', ' ab'])
+      expect(validateAccount({ email: ok, password: p }).password).toBe(p);
+    expect(validateAccount({ email: ok, password: '        ' }).errors.password).toBeUndefined();
+    expect(validateAccount({ email: ok, password: 42 }).password).toBe('');
+    expect(validateAccount({ email: ok }).password).toBe('');
+  });
   it('validates and normalizes email', () => {
     const p = 'password1';
-    expect(validateAccount({ email: '  Me@Example.COM ', password: p })).toEqual({ email: 'me@example.com', errors: {} });
+    expect(validateAccount({ email: '  Me@Example.COM ', password: p })).toEqual({ email: 'me@example.com', password: p, errors: {} });
     for (const e of ['', '   ', 'a', 'a@b', 'a b@c.de', 'a@b..c', 'a@.c', `${'a'.repeat(250)}@b.co`, 5, null])
       expect(validateAccount({ email: e, password: p }).errors.email).toBeTruthy();
     expect(validateAccount({ email: `${'a'.repeat(248)}@b.co`, password: p }).errors.email).toBeUndefined();
