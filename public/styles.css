@@ -97,3 +97,15 @@ button:disabled {
 .count[hidden], .muted[hidden] { display: none; }
 #ideas-error { margin: 0 0 var(--space-3); font-size: 1rem; }
 .ideas .posted { display: block; margin-top: var(--space-2); font-size: 0.875rem; color: var(--muted); }
+
+.account-bar { margin-bottom: var(--space-3); padding: var(--space-3); background: var(--surface); border-radius: var(--radius); }
+.account-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.account-row[hidden], .account-form[hidden] { display: none; }
+.account-email { margin-right: auto; overflow-wrap: anywhere; }
+.account-form { margin-top: var(--space-3); }
+.form-title { margin: 0 0 var(--space-2); font-weight: 600; }
+.account-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.account-form .muted[hidden] { display: none; }
+#account-bar-status { margin: var(--space-2) 0 0; }
+button.secondary { color: var(--accent); background: var(--bg); }
+button.secondary:disabled { color: var(--accent-text); }
