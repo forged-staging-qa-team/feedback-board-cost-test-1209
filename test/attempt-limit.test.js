@@ -96,7 +96,7 @@ describe('createAttemptLimiter', () => {
     clock.advance(2 * MIN);
     for (let i = 0; i < 19; i++) limiter.hit('a');
     clock.advance(500); // 2 min 0.5 s after the oldest
-    expect(limiter.hit('a')).toEqual({ allowed: false, retryAfter: 13 * 60 - 0 }); // 12 min 59.5 s, rounded up
+    expect(limiter.hit('a')).toEqual({ allowed: false, retryAfter: 13 * 60 }); // 12 min 59.5 s, rounded up
     clock.set(1_000_000 + WINDOW - 1);
     expect(limiter.hit('a')).toEqual({ allowed: false, retryAfter: 1 });
     // Once the oldest leaves the window, one more attempt is allowed.
