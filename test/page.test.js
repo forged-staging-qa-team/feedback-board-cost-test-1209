@@ -833,21 +833,24 @@ describe('votes follow the account', () => {
   const pressedIds = () => [...$('ideas-list').querySelectorAll('button.vote-button[aria-pressed="true"]')].map((b) => b.closest('li').dataset.id);
   const listGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/ideas' && !init);
   const answer = (call, status, body) => call.resolve({ status, json: () => Promise.resolve(body) });
-  let lists, votes, me, accountEmail;
+  let lists, votes, me, signouts, holdSignOut, accountEmail;
 
   // Every GET /api/ideas, vote and /api/me call waits for the test to answer
-  // it (lists[i], votes[i], me[i]), in whatever order the test picks.
+  // it (lists[i], votes[i], me[i]), in whatever order the test picks; so does
+  // POST /api/signout (signouts[i]) once a test sets holdSignOut.
   function start() {
     const dom = new JSDOM(html);
     doc = dom.window.document;
     lists = [];
     votes = [];
     me = [];
+    signouts = [];
+    holdSignOut = false;
     const held = (queue, url, init) => new Promise((resolve, reject) => queue.push({ url, init, resolve, reject }));
     fetchMock = vi.fn((url, init) => {
       if (url === '/api/me') return held(me, url, init);
       if (url === '/api/signin' || url === '/api/signup') return reply(url === '/api/signup' ? 201 : 200, { email: accountEmail })();
-      if (url === '/api/signout') return reply(204, {})();
+      if (url === '/api/signout') return holdSignOut ? held(signouts, url, init) : reply(204, {})();
       if (url === '/api/ideas' && !init) return held(lists, url, init);
       if (/\/vote$/.test(url)) return held(votes, url, init);
       return reply(500, {})();
@@ -1081,6 +1084,87 @@ describe('votes follow the account', () => {
     expect($('account-form').hidden).toBe(false);
     expect($('account-form-title').textContent).toBe('Sign in');
     expect($('account-message').textContent).toBe('Sign in to vote.');
+  });
+
+  describe('explicit sign-out while an unvote is out', () => {
+    // Signed in with two pressed cards: 1 at 6 votes, 2 at 3 votes. Card 1's
+    // unvote and a sign-out are both out, answered in the order the test picks.
+    async function unvoteThenSignOut() {
+      await loaded('me@example.com', [idea(2, 'Two', { votes: 3 }), idea(1, 'One', { votes: 6 })]);
+      answer(lists[1], 200, [idea(2, 'Two', { votes: 3, voted: true }), idea(1, 'One', { votes: 6, voted: true })]);
+      await flush();
+      expect(pressedIds()).toEqual(['2', '1']);
+      await clickVote(1);
+      expect(votes[0].init.method).toBe('DELETE');
+      holdSignOut = true;
+      $('sign-out-button').click();
+      await flush();
+      expect(signouts).toHaveLength(1);
+    }
+
+    it('an unvote 401 answered before the sign-out leaves no card pressed once sign-out completes', async () => {
+      await unvoteThenSignOut();
+      answer(votes[0], 401, { error: 'Sign in to vote.' });
+      await flush();
+      // The failed unvote keeps its pre-click state while sign-in opens.
+      expect([countOf(1), pressedOf(1)]).toEqual(['6 votes', 'true']);
+      expect($('account-message').textContent).toBe('Sign in to vote.');
+      answer(signouts[0], 204, {});
+      await flush();
+      expect(pressedIds()).toEqual([]);
+      expect([voteButton(1).textContent, voteButton(2).textContent]).toEqual(['Vote', 'Vote']);
+      expect([countOf(2), countOf(1)]).toEqual(['3 votes', '6 votes']);
+      expect(card(1).querySelector('[role=alert]').hidden).toBe(true);
+      expect($('account-signed-out').hidden).toBe(false);
+      expect(listGets()).toHaveLength(2);
+    });
+
+    it('an unvote 401 answered after the sign-out is dropped and leaves no card pressed', async () => {
+      await unvoteThenSignOut();
+      answer(signouts[0], 204, {});
+      await flush();
+      expect(pressedIds()).toEqual([]);
+      answer(votes[0], 401, { error: 'Sign in to vote.' });
+      await flush();
+      expect(pressedIds()).toEqual([]);
+      expect([countOf(2), countOf(1)]).toEqual(['3 votes', '6 votes']);
+      expect($('account-form').hidden).toBe(true);
+      expect(listGets()).toHaveLength(2);
+    });
+
+    it('an unvote 401 with a snapshot answered while it was out still leaves no card pressed once sign-out completes', async () => {
+      await loaded(null, [idea(1, 'One', { votes: 5 })]);
+      await signIn('me@example.com');
+      // Vote first (the sign-in refresh lists[1] stays unanswered), then unvote.
+      await clickVote(1);
+      answer(votes[0], 200, { votes: 6, voted: true });
+      await flush();
+      await clickVote(1);
+      expect(votes[1].init.method).toBe('DELETE');
+      holdSignOut = true;
+      $('sign-out-button').click();
+      await flush();
+      expect(signouts).toHaveLength(1);
+      answer(lists[1], 200, [idea(1, 'One', { votes: 2, voted: false })]);
+      await flush();
+      answer(votes[1], 401, { error: 'Sign in to vote.' });
+      await flush();
+      expect([countOf(1), pressedOf(1)]).toEqual(['6 votes', 'true']);
+      answer(signouts[0], 200, {});
+      await flush();
+      expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['6 votes', 'false', false]);
+    });
+
+    it('without a sign-out the failed unvote stays pressed after sign-in opens', async () => {
+      await loaded('me@example.com', [idea(1, 'One', { votes: 6 })]);
+      answer(lists[1], 200, [idea(1, 'One', { votes: 6, voted: true })]);
+      await flush();
+      await clickVote(1);
+      answer(votes[0], 401, { error: 'Sign in to vote.' });
+      await flush();
+      expect([countOf(1), pressedOf(1), voteButton(1).disabled]).toEqual(['6 votes', 'true', false]);
+      expect($('account-form').hidden).toBe(false);
+    });
   });
 
   it('a vote out from an earlier account does not stop the new account\'s refresh from updating that card', async () => {
