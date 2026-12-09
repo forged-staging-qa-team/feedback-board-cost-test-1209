@@ -1,0 +1,150 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import request from 'supertest';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { openDatabase } from '../src/db.js';
+import { createApp } from '../src/app.js';
+import { TITLE_MAX, DESCRIPTION_MAX } from '../public/validate.js';
+import { initIdeaForm } from '../public/app.js';
+
+const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+
+let doc, fetchMock;
+const $ = (id) => doc.getElementById(id);
+function setup(fetchImpl) {
+  const dom = new JSDOM(html);
+  doc = dom.window.document;
+  fetchMock = vi.fn(fetchImpl);
+  initIdeaForm(doc, fetchMock);
+  return dom.window;
+}
+function type(id, value) {
+  $(id).value = value;
+  $(id).dispatchEvent(new doc.defaultView.Event('input', { bubbles: true }));
+}
+const submit = async () => {
+  $('idea-form').dispatchEvent(new doc.defaultView.Event('submit', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 0));
+};
+const reply = (status, body) => () => Promise.resolve({ status, json: () => Promise.resolve(body) });
+
+describe('GET /', () => {
+  it('serves the page with the form and no identity fields', async () => {
+    const res = await request(createApp({ db: openDatabase(':memory:') })).get('/');
+    expect(res.status).toBe(200);
+    const d = new JSDOM(res.text).window.document;
+    expect(d.querySelector('h1').textContent).toBe('Ideas');
+    expect(d.querySelector('label[for=title]').textContent).toBe('Title');
+    expect(d.querySelector('input#title')).not.toBeNull();
+    expect(d.querySelector('label[for=description]').textContent).toBe('Description');
+    expect(d.querySelector('textarea#description')).not.toBeNull();
+    expect(d.getElementById('submit').textContent).toBe('Post idea');
+    expect(d.querySelectorAll('input, textarea')).toHaveLength(2);
+    expect(d.querySelector('input[type=email], input[type=password]')).toBeNull();
+    for (const file of ['/app.js', '/styles.css', '/validate.js']) {
+      expect((await request(createApp({ db: openDatabase(':memory:') })).get(file)).status).toBe(200);
+    }
+  });
+});
+
+describe('idea form', () => {
+  beforeEach(() => setup(reply(201, {})));
+
+  it('shows live counters using the shared limits', () => {
+    expect($('title-count').textContent).toBe(`0 / ${TITLE_MAX}`);
+    expect($('description-count').textContent).toBe(`0 / ${DESCRIPTION_MAX}`);
+    type('title', 'Hello');
+    type('description', '😀😀');
+    expect($('title-count').textContent).toBe(`5 / ${TITLE_MAX}`);
+    expect($('description-count').textContent).toBe(`2 / ${DESCRIPTION_MAX}`);
+  });
+
+  it('shows blank errors under the fields and sends nothing', async () => {
+    type('title', '   ');
+    await submit();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect($('title-error').textContent).toBe('Add a title.');
+    expect($('description-error').textContent).toBe('Add a description.');
+    expect($('title').getAttribute('aria-invalid')).toBe('true');
+    expect($('title').getAttribute('aria-describedby')).toContain('title-error');
+    expect($('description').getAttribute('aria-describedby')).toContain('description-error');
+  });
+
+  it('refuses over-length text without sending', async () => {
+    type('title', 'a'.repeat(TITLE_MAX + 1));
+    type('description', 'd'.repeat(DESCRIPTION_MAX));
+    await submit();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect($('title-error').textContent).toBe(`Keep the title to ${TITLE_MAX} characters or fewer.`);
+    expect($('description-error').hidden).toBe(true);
+    expect($('description').hasAttribute('aria-invalid')).toBe(false);
+  });
+});
+
+describe('posting', () => {
+  it('disables the button while posting, then clears the fields and lists the idea as text', async () => {
+    let resolve;
+    setup(() => new Promise((r) => { resolve = r; }));
+    type('title', '<b>Dark mode</b>');
+    type('description', '<img src=x onerror=alert(1)>');
+    const pending = submit();
+    await pending;
+    expect($('submit').disabled).toBe(true);
+    expect($('submit').textContent).toBe('Posting…');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/ideas');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ title: '<b>Dark mode</b>', description: '<img src=x onerror=alert(1)>' });
+    resolve({ status: 201, json: async () => ({ id: 1, title: '<b>Dark mode</b>', description: '<img src=x onerror=alert(1)>' }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect($('submit').disabled).toBe(false);
+    expect($('submit').textContent).toBe('Post idea');
+    expect($('title').value).toBe('');
+    expect($('description').value).toBe('');
+    expect($('title-count').textContent).toBe(`0 / ${TITLE_MAX}`);
+    const items = $('ideas-list').querySelectorAll('li');
+    expect(items).toHaveLength(1);
+    expect(items[0].querySelector('h3').textContent).toBe('<b>Dark mode</b>');
+    expect(items[0].querySelector('b, img')).toBeNull();
+  });
+
+  it('puts a new idea above earlier ones', async () => {
+    let n = 0;
+    setup(async () => ({ status: 201, json: async () => ({ title: `T${++n}`, description: 'd' }) }));
+    for (let i = 0; i < 2; i++) {
+      type('title', 'x');
+      type('description', 'y');
+      await submit();
+    }
+    expect([...$('ideas-list').querySelectorAll('h3')].map((h) => h.textContent)).toEqual(['T2', 'T1']);
+  });
+
+  it('shows the server field messages on 400 and keeps the draft', async () => {
+    setup(reply(400, { errors: { title: 'Add a title.' } }));
+    type('title', 'x');
+    type('description', 'y');
+    await submit();
+    expect($('title-error').textContent).toBe('Add a title.');
+    expect($('title').value).toBe('x');
+    expect($('description').value).toBe('y');
+    expect($('submit').disabled).toBe(false);
+  });
+
+  it.each([
+    ['network error', () => Promise.reject(new Error('offline'))],
+    ['server error', reply(500, { error: 'Something went wrong.' })],
+  ])('keeps the draft and shows a try again message on %s', async (_n, impl) => {
+    setup(impl);
+    type('title', 'x');
+    type('description', 'y');
+    await submit();
+    expect($('form-status').textContent).toBe("Couldn't post your idea. Please try again.");
+    expect($('form-status').hidden).toBe(false);
+    expect($('form-status').getAttribute('role')).toBe('alert');
+    expect($('title').value).toBe('x');
+    expect($('description').value).toBe('y');
+    expect($('ideas-list').children).toHaveLength(0);
+    expect($('submit').disabled).toBe(false);
+    expect($('submit').textContent).toBe('Post idea');
+  });
+});
