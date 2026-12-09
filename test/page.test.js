@@ -1059,6 +1059,185 @@ describe('voting on idea cards', () => {
     expect(pressed()).toEqual(['true']);
   });
 
+  describe('stale answers never overwrite newer card state', () => {
+    const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+    const signIn = () => {
+      click($('sign-in-button'));
+      $('account-email-input').value = 'me@example.com';
+      $('account-password').value = 'longenough1';
+      $('account-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    };
+    const postIdea = () => {
+      $('title').value = 'New';
+      $('description').value = 'd';
+      $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    };
+
+    // Finding 1: the refresh a 401 triggers must not change the failed card's count.
+    it.each([
+      ['a higher total', 4, '2 votes'],
+      ['a lower total', 0, '2 votes'],
+      ['the same total', 2, '2 votes'],
+    ])('a 401 keeps the failed card count when the refresh returns %s, while other cards refresh', async (_, refreshed, expected) => {
+      const state = await start({ me: 'me@example.com', ideas: [idea(2, 2, true), idea(1, 5)], vote: (url) => Promise.resolve(url === '/api/ideas/2/vote' ? json(401, {}) : json(500, {})) });
+      state.ideas = [idea(2, refreshed, false), idea(1, 6, false)];
+      click(voteButton(0));
+      await tick();
+      await tick();
+      expect(ideasGets()).toHaveLength(2);
+      expect(totals()).toEqual([expected, '6 votes']);
+      expect(pressed()).toEqual(['false', 'false']);
+      expect($('account-message').textContent).toBe('Sign in to vote.');
+    });
+
+    // Finding 2: the first list answer must not replace a posted card whose vote is out or answered.
+    it.each([
+      ['before the vote answers', false],
+      ['after the vote answered', true],
+    ])('voting on a posted card while the list loads keeps that card and its vote (list arrives %s)', async (_, answerFirst) => {
+      const dom = new JSDOM(html);
+      doc = dom.window.document;
+      const list = deferred();
+      let answerVote;
+      fetchMock = vi.fn((url, init) => {
+        if (url === '/api/me') return Promise.resolve(json(200, { email: 'me@example.com' }));
+        if (url === '/api/ideas' && init?.method === 'POST') return Promise.resolve(json(201, { ...idea(7, 0), created_at: '2021-01-01T00:00:00.000Z' }));
+        if (url === '/api/ideas') return list.promise;
+        if (/\/vote$/.test(url)) return new Promise((r) => { answerVote = r; });
+        return Promise.resolve(json(500, {}));
+      });
+      initIdeaForm(doc, fetchMock);
+      const bar = initAccountBar(doc, fetchMock);
+      const loaded = initIdeaList(doc, fetchMock);
+      await bar.ready;
+      postIdea();
+      await tick();
+      const card = cards()[0];
+      click(voteButton(0));
+      if (answerFirst) { answerVote(json(200, { votes: 1, voted: true })); await tick(); }
+      list.resolve(json(200, [idea(9, 3), { ...idea(7, 0), created_at: '2021-01-01T00:00:00.000Z' }]));
+      await loaded;
+      if (!answerFirst) { answerVote(json(200, { votes: 1, voted: true })); await tick(); }
+      expect(cards()[1]).toBe(card);
+      expect(cards().map((c) => c.dataset.id)).toEqual(['9', '7']);
+      expect(totals()).toEqual(['3 votes', '1 vote']);
+      expect(pressed()).toEqual(['false', 'true']);
+      expect(voteButton(1).disabled).toBe(false);
+    });
+
+    // Finding 3: no vote is sent while the new account's state is unknown.
+    it('a returning voter cannot vote while the sign-in refresh is pending, then sees the vote as pressed', async () => {
+      await start({ ideas: [idea(1, 2), idea(2, 1)], vote: () => Promise.resolve(json(200, { votes: 2, voted: true })) });
+      const refresh = deferred();
+      const impl = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation((url, init) => (url === '/api/ideas' && !init ? refresh.promise : impl(url, init)));
+      signIn();
+      await tick();
+      expect($('account-signed-in').hidden).toBe(false);
+      expect(voteButton(0).disabled).toBe(true);
+      click(voteButton(0));
+      voteButton(0).click();
+      await tick();
+      expect(voteCalls()).toHaveLength(0);
+      refresh.resolve(json(200, [idea(1, 2, true), idea(2, 1)]));
+      await tick();
+      expect(pressed()).toEqual(['true', 'false']);
+      expect(voteButton(0).disabled).toBe(false);
+      click(voteButton(0));
+      await tick();
+      expect(voteCalls()).toHaveLength(1);
+      expect(voteCalls()[0][1].method).toBe('DELETE');
+    });
+
+    it('when the sign-in refresh fails, a click reloads the state first and votes only if it still matches', async () => {
+      await start({ ideas: [idea(1, 2), idea(2, 1)], vote: () => Promise.resolve(json(200, { votes: 2, voted: true })) });
+      const impl = fetchMock.getMockImplementation();
+      const lists = [];
+      fetchMock.mockImplementation((url, init) => (url === '/api/ideas' && !init ? new Promise((r) => lists.push(r)) : impl(url, init)));
+      signIn();
+      await tick();
+      lists[0](json(500, {}));
+      await tick();
+      // Unknown state: idea 1 already has this account's vote but shows unpressed.
+      click(voteButton(0));
+      await tick();
+      expect(voteCalls()).toHaveLength(0);
+      expect(lists).toHaveLength(2);
+      lists[1](json(200, [idea(1, 2, true), idea(2, 1)]));
+      await tick();
+      await tick();
+      expect(voteCalls()).toHaveLength(0);
+      expect(pressed()).toEqual(['true', 'false']);
+      // Idea 2 is not voted, as shown, so the click goes through as a POST.
+      click(voteButton(1));
+      await tick();
+      expect(voteCalls()).toHaveLength(1);
+      expect(voteCalls()[0][0]).toBe('/api/ideas/2/vote');
+      expect(voteCalls()[0][1].method).toBe('POST');
+    });
+
+    it('when the state cannot be reloaded, the click shows the vote error and sends nothing', async () => {
+      await start({ ideas: [idea(1, 2)], vote: () => Promise.resolve(json(200, { votes: 3, voted: true })) });
+      const impl = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation((url, init) => (url === '/api/ideas' && !init ? Promise.resolve(json(500, {})) : impl(url, init)));
+      signIn();
+      await tick();
+      await tick();
+      click(voteButton(0));
+      await tick();
+      await tick();
+      expect(voteCalls()).toHaveLength(0);
+      expect(cards()[0].querySelector('[role=alert]').textContent).toBe("Couldn't save your vote. Please try again.");
+      expect(voteButton(0).disabled).toBe(false);
+      expect(totals()).toEqual(['2 votes']);
+    });
+
+    it('signing out shows no vote pressed even while its refresh is pending', async () => {
+      await start({ me: 'me@example.com', ideas: [idea(1, 2, true)] });
+      const impl = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation((url, init) => (url === '/api/ideas' && !init ? new Promise(() => {}) : impl(url, init)));
+      click($('sign-out-button'));
+      await tick();
+      expect(pressed()).toEqual(['false']);
+      click(voteButton(0));
+      await tick();
+      expect(voteCalls()).toHaveLength(0);
+      expect($('account-message').textContent).toBe('Sign in to vote.');
+    });
+
+    // Finding 4: a vote body read after sign-out must not overwrite the signed-out card.
+    it.each([
+      ['an add answer', [idea(1, 2, false)], { votes: 3, voted: true }],
+      ['a remove answer', [idea(1, 2, true)], { votes: 1, voted: false }],
+    ])('%s whose body is read after sign-out leaves the signed-out card alone', async (_, ideas, answer) => {
+      const body = deferred();
+      const state = await start({ me: 'me@example.com', ideas, vote: () => Promise.resolve({ status: 200, json: () => body.promise }) });
+      state.ideas = [idea(1, 2, false)];
+      click(voteButton(0));
+      await tick();
+      click($('sign-out-button'));
+      await tick();
+      await tick();
+      const after = [totals(), pressed()];
+      expect(after).toEqual([['2 votes'], ['false']]);
+      body.resolve(answer);
+      await tick();
+      expect([totals(), pressed()]).toEqual(after);
+      expect(cards()[0].querySelector('[role=alert]').hidden).toBe(true);
+    });
+
+    it('a vote body read in the same session still applies', async () => {
+      const body = deferred();
+      await start({ me: 'me@example.com', ideas: [idea(1, 2)], vote: () => Promise.resolve({ status: 200, json: () => body.promise }) });
+      click(voteButton(0));
+      await tick();
+      body.resolve({ votes: 3, voted: true });
+      await tick();
+      expect(totals()).toEqual(['3 votes']);
+      expect(pressed()).toEqual(['true']);
+    });
+  });
+
   it('renders titles as text in the accessible name', async () => {
     await start({ ideas: [{ ...idea(1, 0), title: '<b>x</b>' }] });
     expect(voteButton(0).getAttribute('aria-label')).toBe('Vote for <b>x</b>');
