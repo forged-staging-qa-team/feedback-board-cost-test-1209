@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
+import { gzipSync, deflateSync } from 'node:zlib';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { TITLE_MAX, DESCRIPTION_MAX, validateIdea } from '../public/validate.js';
@@ -131,6 +132,60 @@ describe('POST /api/ideas', () => {
     expect(res.status).toBe(413);
     expect(res.headers['content-type']).toMatch(/json/);
     expect(rows()).toHaveLength(0);
+  });
+
+  // The cap counts bytes as they arrive, before any charset check or decompression.
+  const big = Buffer.from('x'.repeat(11000));
+  const padded = (n) => JSON.stringify({ title: 't', description: 'd', pad: 'x'.repeat(n) });
+  it.each([
+    ['an unsupported JSON charset', big, { 'Content-Type': 'application/json; charset=iso-8859-1' }],
+    ['an unknown JSON charset', big, { 'Content-Type': 'application/json; charset=klingon' }],
+    ['an unsupported content encoding', big, { 'Content-Type': 'text/plain', 'Content-Encoding': 'br' }],
+    ['an unsupported JSON content encoding', big, { 'Content-Type': 'application/json', 'Content-Encoding': 'compress' }],
+    ['a gzip body over 10 kb on the wire', gzipSync(padded(10180), { level: 0 }), { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }],
+    ['a deflate body over 10 kb on the wire', deflateSync(padded(10230), { level: 0 }), { 'Content-Type': 'application/json', 'Content-Encoding': 'deflate' }],
+    ['a small gzip body that expands past 10 kb', gzipSync(padded(20000)), { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }],
+  ])('refuses %s with a JSON 413', async (_name, body, headers) => {
+    if (_name.includes('expands')) expect(body.length).toBeLessThanOrEqual(10240);
+    else expect(body.length).toBeGreaterThan(10240);
+    const res = await request(app).post('/api/ideas').set(headers).serialize((b) => b).send(body);
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(typeof res.body.error).toBe('string');
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('still accepts a small gzip JSON body', async () => {
+    const res = await request(app).post('/api/ideas')
+      .set({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }).serialize((b) => b)
+      .send(gzipSync(JSON.stringify({ title: ' Zipped ', description: 'd' })));
+    expect(res.status).toBe(201);
+    expect(res.body.title).toBe('Zipped');
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('answers a small body with an unsupported charset or encoding with a JSON 415', async () => {
+    for (const headers of [
+      { 'Content-Type': 'application/json; charset=iso-8859-1' },
+      { 'Content-Type': 'application/json', 'Content-Encoding': 'br' },
+    ]) {
+      const res = await request(app).post('/api/ideas').set(headers).serialize((b) => b).send(Buffer.from('{"title":"t","description":"d"}'));
+      expect(res.status).toBe(415);
+      expect(res.headers['content-type']).toMatch(/json/);
+    }
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('accepts a body of exactly 10 kb on the wire', async () => {
+    const body = padded(0);
+    const exact = padded(10240 - Buffer.byteLength(body));
+    expect(Buffer.byteLength(exact)).toBe(10240);
+    const res = await request(app).post('/api/ideas').set('Content-Type', 'application/json').send(exact);
+    expect(res.status).toBe(201);
+    const over = await request(app).post('/api/ideas').set('Content-Type', 'application/json')
+      .send(padded(10241 - Buffer.byteLength(body)));
+    expect(over.status).toBe(413);
+    expect(rows()).toHaveLength(1);
   });
 
   it('accepts a JSON body just under 10 kb', async () => {
