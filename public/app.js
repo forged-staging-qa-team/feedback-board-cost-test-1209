@@ -26,17 +26,41 @@ function ideaSection(doc) {
 }
 
 // Vote state lives here, once per page, keyed by idea id: { votes, voted,
-// pending, touched, error }. Cards only show it. Every update looks the card
-// up by id at the moment it applies, so an answer never reaches a card that
-// was removed or replaced. `pending` is { generation, before } for a request
-// that is out: the sign-in generation it was sent under and the count and
-// state from before the click.
-const voteStates = new WeakMap();
-const votingStarted = new WeakSet();
+// pending, error, appliedSeq }. Cards only show it. Every update looks the
+// card up by id at the moment it applies, so an answer never reaches a card
+// that was removed or replaced.
+//
+// Each page also keeps an account epoch, bumped on every sign-in, sign-up,
+// sign-out and the first /api/me answer, and a send order (seq) shared by
+// list snapshots and vote requests. Every snapshot and vote remembers the
+// epoch and seq it was sent under:
+// - an answer from an older epoch never changes a card (the first list load
+//   still builds its cards and counts, never its pressed flags);
+// - a snapshot updates a card only when it was sent after the last thing
+//   applied to that card (appliedSeq) and that card has no vote out under the
+//   current epoch, decided card by card;
+// - a vote out under an older epoch does not count as out.
+// `pending` is { epoch, seq, generation, before } for a vote request that is
+// out: `generation` is the account bar's, for sessionEnded, and `before` the
+// count and state from before the click.
+const votingByDoc = new WeakMap();
 
-function statesFor(doc) {
-  if (!voteStates.has(doc)) voteStates.set(doc, new Map());
-  return voteStates.get(doc);
+function votingFor(doc) {
+  if (!votingByDoc.has(doc)) {
+    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, fetchImpl: null, started: false, listStarted: false });
+  }
+  return votingByDoc.get(doc);
+}
+
+function nextSnapshot(doc) {
+  const voting = votingFor(doc);
+  voting.seq += 1;
+  return { epoch: voting.epoch, seq: voting.seq };
+}
+
+// A vote request out under the current account: its card waits for it.
+function voteOut(doc, state) {
+  return Boolean(state.pending) && state.pending.epoch === votingFor(doc).epoch;
 }
 
 function cardFor(doc, id) {
@@ -53,32 +77,80 @@ function paintVote(card, state) {
   button.textContent = voted ? 'Voted' : 'Vote';
   // The name starts with the visible text and says which idea it is for.
   button.setAttribute('aria-label', `${button.textContent} for ${card.querySelector('h3')?.textContent ?? 'this idea'}`);
-  button.disabled = Boolean(state.pending);
+  button.disabled = voteOut(card.ownerDocument, state);
   alert.textContent = state.error ? VOTE_ERROR : '';
   alert.hidden = !state.error;
 }
 
-// Takes an idea's vote fields from the server for a card about to be shown.
-// A vote that is out or has already been answered on this page stands over
-// the fields of a list response, which may be older than it.
-function adoptVotes(doc, idea) {
-  const fresh = { votes: idea.votes, voted: idea.voted === true, pending: null, touched: false, error: false };
+function repaint(doc, id) {
+  const card = cardFor(doc, id);
+  const state = votingFor(doc).states.get(id);
+  if (card && state) paintVote(card, state);
+}
+
+// Applies one idea from a snapshot (a list load, a refresh, or a post's
+// answer) to its vote state and returns that state. A snapshot from an older
+// account epoch only ever sets counts: its pressed flags are never used.
+function applySnapshot(doc, idea, snapshot) {
+  const voting = votingFor(doc);
+  const current = snapshot.epoch === voting.epoch;
+  const fresh = { votes: idea.votes, voted: current && idea.voted === true, pending: null, error: false, appliedSeq: snapshot.seq };
   if (idea.id == null) return fresh;
-  const states = statesFor(doc);
   const key = String(idea.id);
-  const known = states.get(key);
+  const known = voting.states.get(key);
   if (!known) {
-    states.set(key, fresh);
+    voting.states.set(key, fresh);
     return fresh;
   }
-  if (!known.pending && !known.touched) {
-    known.votes = fresh.votes;
-    known.voted = fresh.voted;
-  }
+  if (voteOut(doc, known) || snapshot.seq <= known.appliedSeq) return known;
+  known.votes = fresh.votes;
+  if (current) known.voted = fresh.voted;
+  known.appliedSeq = snapshot.seq;
   return known;
 }
 
-function renderIdea(doc, idea) {
+// The account changed: every card shows unpressed at once (counts stay), and
+// when someone is signed in one GET /api/ideas brings their pressed states.
+function accountChanged(doc, signedIn) {
+  const voting = votingFor(doc);
+  voting.epoch += 1;
+  for (const state of voting.states.values()) {
+    state.voted = false;
+    state.error = false;
+  }
+  for (const card of ideaSection(doc).list.children) {
+    const state = card.dataset.id === undefined ? null : voting.states.get(card.dataset.id);
+    if (state) paintVote(card, state);
+  }
+  if (signedIn && voting.listStarted) refreshVotes(doc);
+}
+
+// Updates counts and pressed states in place, by id. It never adds, removes,
+// reorders or re-renders cards, and a failure leaves the cards as they are,
+// with no message and no retry.
+async function refreshVotes(doc) {
+  const voting = votingFor(doc);
+  const snapshot = nextSnapshot(doc);
+  let ideas;
+  try {
+    const response = await voting.fetchImpl('/api/ideas');
+    if (response.status !== 200) return;
+    ideas = await response.json();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(ideas) || snapshot.epoch !== voting.epoch) return;
+  for (const idea of ideas) {
+    if (!idea || typeof idea !== 'object' || idea.id == null) continue;
+    const state = applySnapshot(doc, idea, snapshot);
+    const card = cardFor(doc, String(idea.id));
+    if (card) paintVote(card, state);
+  }
+}
+
+// A card for a just posted idea comes from the post's answer, which counts
+// as older than any list snapshot (send order 0).
+function renderIdea(doc, idea, snapshot = { epoch: votingFor(doc).epoch, seq: 0 }) {
   const item = doc.createElement('li');
   const title = doc.createElement('h3');
   const description = doc.createElement('p');
@@ -108,27 +180,29 @@ function renderIdea(doc, idea) {
   alert.hidden = true;
   row.append(votes, button);
   item.append(row, alert);
-  paintVote(item, adoptVotes(doc, idea));
+  paintVote(item, applySnapshot(doc, idea, snapshot));
   return item;
 }
 
 async function sendVote(doc, fetchImpl, id) {
-  const states = statesFor(doc);
-  const state = states.get(id);
-  if (!state || state.pending) return;
+  const voting = votingFor(doc);
+  const state = voting.states.get(id);
+  if (!state || voteOut(doc, state)) return;
   state.error = false;
   if (!isSignedIn(doc)) {
-    paintVote(cardFor(doc, id), state);
+    repaint(doc, id);
     openSignInForm(doc, SIGN_IN_TO_VOTE);
     return;
   }
-  const mine = { generation: signInGeneration(doc), before: { votes: state.votes, voted: state.voted } };
-  state.pending = mine;
-  const paint = () => {
-    const card = cardFor(doc, id);
-    if (card) paintVote(card, state);
+  voting.seq += 1;
+  const mine = {
+    epoch: voting.epoch,
+    seq: voting.seq,
+    generation: signInGeneration(doc),
+    before: { votes: state.votes, voted: state.voted },
   };
-  paint();
+  state.pending = mine;
+  repaint(doc, id);
   let outcome = 'failed';
   let body = null;
   try {
@@ -146,24 +220,31 @@ async function sendVote(doc, fetchImpl, id) {
   } catch {
     outcome = 'failed';
   }
-  state.pending = null;
-  if (outcome === 'saved') {
-    state.votes = body.votes;
-    state.voted = body.voted;
-    state.touched = true;
-  } else {
-    state.votes = mine.before.votes;
-    state.voted = mine.before.voted;
-    state.error = outcome === 'failed';
+  if (state.pending === mine) state.pending = null;
+  // Sent under an earlier account: the card already follows the new one.
+  if (mine.epoch === voting.epoch) {
+    if (outcome === 'saved') {
+      state.votes = body.votes;
+      state.voted = body.voted;
+    } else {
+      // Snapshots that arrived meanwhile were held back, so this is exactly
+      // the count and state from before the click.
+      state.votes = mine.before.votes;
+      state.voted = mine.before.voted;
+      state.error = outcome === 'failed';
+    }
+    state.appliedSeq = Math.max(state.appliedSeq, mine.seq);
+    repaint(doc, id);
   }
-  paint();
   if (outcome === 'signed-out') sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
 }
 
 // One click listener on the list serves every card, loaded or just posted.
 function startVoting(doc, fetchImpl) {
-  if (votingStarted.has(doc)) return;
-  votingStarted.add(doc);
+  const voting = votingFor(doc);
+  if (voting.started) return;
+  voting.started = true;
+  voting.fetchImpl = fetchImpl;
   const { list } = ideaSection(doc);
   list.addEventListener('click', (event) => {
     const button = event.target?.closest?.('button.vote-button');
@@ -214,6 +295,9 @@ function refreshIdeaSection(doc) {
 export function initIdeaList(doc, fetchImpl) {
   const { list } = ideaSection(doc);
   startVoting(doc, fetchImpl);
+  const voting = votingFor(doc);
+  voting.listStarted = true;
+  const snapshot = nextSnapshot(doc);
   const finish = (state) => {
     list.dataset.state = state;
     refreshIdeaSection(doc);
@@ -239,9 +323,9 @@ export function initIdeaList(doc, fetchImpl) {
     const kept = new Set();
     const shown = ideas.map((idea) => {
       const existing = idea.id == null ? null : posted.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
-      if (!existing) return renderIdea(doc, idea);
+      if (!existing) return renderIdea(doc, idea, snapshot);
       kept.add(existing);
-      paintVote(existing, adoptVotes(doc, idea));
+      paintVote(existing, applySnapshot(doc, idea, snapshot));
       return existing;
     });
     list.replaceChildren(...shown);
@@ -481,7 +565,9 @@ export function initAccountBar(doc, fetchImpl) {
     show(formStatus, '');
   }
 
-  function setUser(email) {
+  // `initial` marks the first /api/me answer: only a signed-in answer counts
+  // as an account change for the cards' vote state.
+  function setUser(email, initial = false) {
     const known = typeof email === 'string' && email !== '';
     userGeneration += 1;
     const next = known ? email : null;
@@ -494,6 +580,7 @@ export function initAccountBar(doc, fetchImpl) {
     if (known) closeForm();
     show(barStatus, '');
     if (!changed) return;
+    if (!initial || known) accountChanged(doc, known);
     for (const listener of [...listeners]) {
       try {
         listener(known, userGeneration);
@@ -669,7 +756,7 @@ export function initAccountBar(doc, fetchImpl) {
     } catch {
       // Treated as signed out: the buttons still work.
     }
-    if (generation === userGeneration) setUser(email);
+    if (generation === userGeneration) setUser(email, true);
   })();
   return controller;
 }
