@@ -1585,6 +1585,80 @@ describe('sort switch', () => {
       expect($('ideas-list').contains(doc.activeElement)).toBe(false);
     });
   });
+
+  // The control focused when a switch answer arrives stays on screen if it
+  // was on screen: each card is drawn `spacing` px below the one before it,
+  // starting at `base` px from the top of a 768px tall viewport.
+  describe('a focused control stays visible across a delayed switch', () => {
+    const HEIGHT = 50;
+    const place = (button, base, spacing = 400) => {
+      button.getBoundingClientRect = () => {
+        const li = button.closest('li');
+        const index = li?.parentNode ? [...li.parentNode.children].indexOf(li) : 0;
+        const top = base + index * spacing;
+        return { top, bottom: top + HEIGHT, left: 0, right: 100, width: 100, height: HEIGHT, x: 0, y: top };
+      };
+      button.scrollIntoView = vi.fn();
+      return button;
+    };
+    const switchWith = async (id, base, spacing) => {
+      await loaded();
+      win().innerHeight = 768;
+      await press('Newest');
+      const button = place(voteButton(id), base, spacing);
+      button.focus();
+      expect(doc.activeElement).toBe(button);
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      expect(order()).toEqual(['3', '2', '1']);
+      expect(doc.activeElement).toBe(button);
+      return button;
+    };
+
+    it('a visible vote button moved below the screen is scrolled back into view', async () => {
+      const button = await switchWith(1, 100);
+      expect(button.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    });
+
+    it('a visible vote button moved above the screen is scrolled back into view', async () => {
+      const button = await switchWith(3, -700);
+      expect(button.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    });
+
+    it('a vote button partly visible before and moved off screen is scrolled back into view', async () => {
+      const button = await switchWith(1, 740);
+      expect(button.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    });
+
+    it('a vote button still fully on screen after the move does not scroll the page', async () => {
+      const button = await switchWith(1, 100, 200);
+      expect(button.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('a vote button that keeps its place does not scroll the page', async () => {
+      const button = await switchWith(2, 100);
+      expect(button.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('a vote button that was already off screen does not pull the page to it', async () => {
+      const button = await switchWith(3, 100);
+      expect(button.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('a vote button the visitor left before the answer is neither focused nor scrolled to', async () => {
+      await loaded();
+      win().innerHeight = 768;
+      await press('Newest');
+      const button = place(voteButton(1), 100);
+      button.focus();
+      $('title').focus();
+      answer(lists[1], 200, BY_NEW);
+      await flush();
+      expect(order()).toEqual(['3', '2', '1']);
+      expect(doc.activeElement).toBe($('title'));
+      expect(button.scrollIntoView).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('account bar', () => {
