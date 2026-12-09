@@ -238,8 +238,10 @@ async function sendVote(doc, fetchImpl, id) {
     }
     state.appliedSeq = Math.max(state.appliedSeq, mine.seq);
     repaint(doc, id);
+    // Only a 401 for the account still shown ends the session. One sent under
+    // an earlier account is dropped whole: it never opens or switches a form.
+    if (outcome === 'signed-out') sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
   }
-  if (outcome === 'signed-out') sessionEnded(doc, mine.generation, SIGN_IN_TO_VOTE);
 }
 
 // One click listener on the list serves every card, loaded or just posted.
@@ -735,7 +737,9 @@ export function initAccountBar(doc, fetchImpl) {
     openCreateAccount: (text) => open('signup', text, createButton),
     cancel,
     sessionEnded(generation, text) {
-      if (generation === userGeneration && currentEmail !== null) setUser(null);
+      // The account changed since the request was sent: nothing to end.
+      if (generation !== userGeneration) return;
+      if (currentEmail !== null) setUser(null);
       open('signin', text, signInButton);
     },
     isSignedIn: () => currentEmail !== null,
