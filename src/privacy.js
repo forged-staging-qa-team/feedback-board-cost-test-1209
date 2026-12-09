@@ -105,6 +105,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
   <main>
     <h1>Privacy</h1>${sections.join('')}
   </main>
+  <footer class="site-footer"><a href="/privacy">Privacy</a></footer>
 </body>
 </html>
 `;
