@@ -27,7 +27,7 @@ The page has an account bar under the "Ideas" heading. Visitors can create an ac
 - Repeated attempts are limited (see below).
 
 ## Sign-up and sign-in attempt limit
-Each client address gets at most 20 sign-up or sign-in attempts in any 15 minutes (shared between the two); more get a 429 with a `Retry-After` header. IPv6 addresses count by their /64 block. Counts live in the app's memory only, so they reset when the app restarts, an address is forgotten 15 minutes after its last attempt, and at most 10,000 addresses are tracked at once (when all are active, new addresses are not limited and a warning is logged). The address is the connection's own address: behind a proxy every visitor shares the proxy's address, and so its limit.
+Each client address gets at most 20 sign-up or sign-in attempts in any 15 minutes (shared between the two); more get a 429 with a `Retry-After` header. IPv6 addresses count by their /64 block. Counts live in the app's memory only, so they reset when the app restarts, each attempt is forgotten 15 minutes after it was made (and an address with its last attempt), and at most 10,000 addresses are tracked at once (when all are active, new addresses are not limited and a warning is logged). The address is the connection's own address: behind a proxy every visitor shares the proxy's address, and so its limit.
 
 ## Hosting
 Needs a persistent, writable disk for the SQLite file (set up manually by a person).
