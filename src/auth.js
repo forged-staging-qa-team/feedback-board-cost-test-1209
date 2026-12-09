@@ -15,10 +15,34 @@ function scryptAsync(password, salt, keylen, { N, r, p }) {
   });
 }
 
+// The exact bytes a password is hashed from. No normalization: two strings
+// that differ in any code unit give different bytes. Well-formed text is its
+// UTF-8. A lone surrogate (which UTF-8 would turn into U+FFFD, merging distinct
+// passwords) is written as its own 3-byte sequence ED A0..BF xx (as WTF-8
+// does); those bytes are never valid UTF-8, so they cannot collide with any
+// well-formed password.
+export function passwordBytes(password) {
+  if (password.isWellFormed()) return Buffer.from(password, 'utf8');
+  const chunks = [];
+  let run = '';
+  for (const ch of password) {
+    const unit = ch.charCodeAt(0);
+    if (ch.length === 1 && unit >= 0xd800 && unit <= 0xdfff) {
+      if (run) chunks.push(Buffer.from(run, 'utf8'));
+      run = '';
+      chunks.push(Buffer.from([0xe0 | (unit >> 12), 0x80 | ((unit >> 6) & 0x3f), 0x80 | (unit & 0x3f)]));
+    } else {
+      run += ch;
+    }
+  }
+  if (run) chunks.push(Buffer.from(run, 'utf8'));
+  return Buffer.concat(chunks);
+}
+
 export async function hashPassword(password) {
   if (typeof password !== 'string') throw new TypeError('password must be a string');
   const salt = randomBytes(SALT_BYTES);
-  const hash = await scryptAsync(password.normalize('NFC'), salt, KEY_BYTES, SCRYPT);
+  const hash = await scryptAsync(passwordBytes(password), salt, KEY_BYTES, SCRYPT);
   return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), hash.toString('base64')].join('$');
 }
 
@@ -36,7 +60,7 @@ export async function verifyPassword(password, stored) {
   if (salt.length === 0 || expected.length === 0) return false;
   let actual;
   try {
-    actual = await scryptAsync(password.normalize('NFC'), salt, expected.length, { N, r, p });
+    actual = await scryptAsync(passwordBytes(password), salt, expected.length, { N, r, p });
   } catch {
     return false;
   }
