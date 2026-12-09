@@ -1127,6 +1127,44 @@ describe('voting on idea cards', () => {
       expect(voteButton(1).disabled).toBe(false);
     });
 
+    // Finding 5: a list snapshot that includes a card posted while it loaded is
+    // newer than the post's own answer, so its total and pressed state apply,
+    // and the next click follows them.
+    it.each([
+      ['5 votes, voted by me', 5, true, '5 votes', 'true', 'DELETE'],
+      ['3 votes, not by me', 3, false, '3 votes', 'false', 'POST'],
+      ['1 vote, voted by me', 1, true, '1 vote', 'true', 'DELETE'],
+      ['the same 0 votes', 0, false, '0 votes', 'false', 'POST'],
+    ])('the first list applies its newer state to a card posted while it loaded (%s)', async (_, votes, voted, label, isPressed, method) => {
+      const dom = new JSDOM(html);
+      doc = dom.window.document;
+      const list = deferred();
+      const posted = { ...idea(7, 0), created_at: '2021-01-01T00:00:00.000Z' };
+      fetchMock = vi.fn((url, init) => {
+        if (url === '/api/me') return Promise.resolve(json(200, { email: 'me@example.com' }));
+        if (url === '/api/ideas' && init?.method === 'POST') return Promise.resolve(json(201, posted));
+        if (url === '/api/ideas') return list.promise;
+        if (/\/vote$/.test(url)) return Promise.resolve(json(200, init.method === 'DELETE' ? { votes: votes - 1, voted: false } : { votes: votes + 1, voted: true }));
+        return Promise.resolve(json(500, {}));
+      });
+      initIdeaForm(doc, fetchMock);
+      const bar = initAccountBar(doc, fetchMock);
+      const loaded = initIdeaList(doc, fetchMock);
+      await bar.ready;
+      postIdea();
+      await tick();
+      const card = cards()[0];
+      list.resolve(json(200, [idea(9, 2, true), { ...posted, votes, voted }]));
+      await loaded;
+      expect(cards()[1]).toBe(card);
+      expect(cards().map((c) => c.dataset.id)).toEqual(['9', '7']);
+      expect(totals()).toEqual(['2 votes', label]);
+      expect(pressed()).toEqual(['true', isPressed]);
+      click(voteButton(1));
+      await tick();
+      expect(voteCalls().map(([, init]) => init.method)).toEqual([method]);
+    });
+
     // Finding 3: no vote is sent while the new account's state is unknown.
     it('a returning voter cannot vote while the sign-in refresh is pending, then sees the vote as pressed', async () => {
       await start({ ideas: [idea(1, 2), idea(2, 1)], vote: () => Promise.resolve(json(200, { votes: 2, voted: true })) });
