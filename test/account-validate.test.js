@@ -33,6 +33,12 @@ describe('validateAccount', () => {
       expect(validateAccount({ email: e, password: p }).errors.email).toBeTruthy();
     expect(validateAccount({ email: `${'a'.repeat(248)}@b.co`, password: p }).errors.email).toBeUndefined();
   });
+  it('swaps broken characters in the email for the replacement mark, not in the password', () => {
+    const p = 'pass\ud800word';
+    expect(validateAccount({ email: 'a\ud800@example.com', password: p })).toEqual({ email: 'a\ufffd@example.com', password: p, errors: {} });
+    expect(validateAccount({ email: 'a@ex\udc00ample.com', password: p }).email).toBe('a@ex\ufffdample.com');
+    expect(validateAccount({ email: 'a😀@example.com', password: p }).email).toBe('a😀@example.com');
+  });
   it('treats missing input as blank', () => {
     const r = validateAccount(undefined);
     expect(r.errors.email).toBeTruthy();

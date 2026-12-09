@@ -38,6 +38,15 @@ const sessionPair = (res) => {
 const ACCOUNT = { email: 'Ada@Example.com', password: 'correct horse' };
 
 describe('POST /api/signup', () => {
+  it('returns the same email from sign-up and /api/me when it has a broken character', async () => {
+    for (const [email, stored] of [['a\ud800@example.com', 'a\ufffd@example.com'], ['B\udfff@Example.com', 'b\ufffd@example.com'], ['c😀@example.com', 'c😀@example.com']]) {
+      const res = await signup({ email, password: ACCOUNT.password });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ email: stored });
+      expect((await me(sessionPair(res))).body).toEqual({ email: stored });
+      expect((await signin({ email, password: ACCOUNT.password })).body).toEqual({ email: stored });
+    }
+  });
   it('creates the account, signs in at once and /api/me returns the email', async () => {
     const res = await signup(ACCOUNT);
     expect(res.status).toBe(201);

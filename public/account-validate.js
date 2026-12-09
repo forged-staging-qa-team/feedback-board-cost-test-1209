@@ -1,5 +1,5 @@
 // Shared by the server and the page. No Node-only imports.
-import { countChars } from './validate.js';
+import { countChars, wellFormed } from './validate.js';
 
 export const EMAIL_MAX = 254;
 export const PASSWORD_MIN = 8;
@@ -7,11 +7,13 @@ export const PASSWORD_MAX = 128;
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 
-// Returns { email, password, errors }: email trimmed and lowercased, password
+// Returns { email, password, errors }: email trimmed and lowercased, with each
+// broken character (lone surrogate) swapped for U+FFFD as stored text must be,
+// so the email echoed back matches the stored one; password
 // returned exactly as typed (non-strings become ''). errors holds a plain message for each failing field only.
 export function validateAccount(input) {
   const source = input !== null && typeof input === 'object' ? input : {};
-  const email = typeof source.email === 'string' ? source.email.trim().toLowerCase() : '';
+  const email = typeof source.email === 'string' ? wellFormed(source.email.trim().toLowerCase()) : '';
   const password = typeof source.password === 'string' ? source.password : '';
   const errors = {};
   if (email === '') errors.email = 'Add your email.';
