@@ -164,6 +164,21 @@ describe('POST /api/ideas', () => {
     expect(rows()).toHaveLength(1);
   });
 
+  it('accepts UTF-8 JSON that starts with a byte order mark', async () => {
+    const json = Buffer.from(JSON.stringify({ title: ' With BOM ', description: 'd' }));
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const res = await request(app).post('/api/ideas')
+      .set('Content-Type', 'application/json; charset=utf-8').serialize((b) => b)
+      .send(Buffer.concat([bom, json]));
+    expect(res.status).toBe(201);
+    expect(res.body.title).toBe('With BOM');
+    const zipped = await request(app).post('/api/ideas')
+      .set({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }).serialize((b) => b)
+      .send(gzipSync(Buffer.concat([bom, json])));
+    expect(zipped.status).toBe(201);
+    expect(rows().map((r) => r.title)).toEqual(['With BOM', 'With BOM']);
+  });
+
   it('answers a small body with an unsupported charset or encoding with a JSON 415', async () => {
     for (const headers of [
       { 'Content-Type': 'application/json; charset=iso-8859-1' },
