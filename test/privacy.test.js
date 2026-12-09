@@ -20,6 +20,11 @@ describe('GET /privacy', () => {
     expect(res.text).toMatch(/<main>[\s\S]*<h1>Privacy<\/h1>/);
   });
 
+  it('has a footer link to /privacy', async () => {
+    const res = await get(withEmail);
+    expect(res.text).toMatch(/<footer[^>]*>\s*<a href="\/privacy">Privacy<\/a>\s*<\/footer>/);
+  });
+
   it('is served before the static files and is not an API route', async () => {
     const res = await get(withEmail);
     expect(res.text).not.toMatch(/Share an idea/);
@@ -103,7 +108,7 @@ describe('GET /privacy', () => {
   it('with the email empty, leaves out Contact us and every email wording', async () => {
     const { text } = await get(noEmail);
     expect(text).not.toContain('Contact us');
-    expect(text).not.toMatch(/mailto|email us|Email us|undefined|null|\[object|{{|<a /);
+    expect(text.split("<footer")[0]).not.toMatch(/mailto|email us|Email us|undefined|null|\[object|{{|<a /);
     expect(text).not.toMatch(/emailing|by email/);
     expect(text).toContain('<h2>Your choices</h2>');
     // People can still ask for changes or deletion, without email wording.

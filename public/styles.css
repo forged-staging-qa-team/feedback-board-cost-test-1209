@@ -117,3 +117,7 @@ button.secondary:disabled { color: var(--accent-text); }
 .vote-button.secondary[aria-pressed="false"]:disabled { color: var(--accent-text); background: var(--muted); }
 .ideas .vote-error { margin-top: var(--space-2); }
 .contact-email { overflow-wrap: anywhere; }
+
+.site-footer { max-width: 40rem; margin: 0 auto; padding: var(--space-3); }
+.site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+.account-form #account-privacy a { color: var(--accent); }
