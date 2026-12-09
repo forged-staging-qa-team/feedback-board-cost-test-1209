@@ -116,3 +116,4 @@ button.secondary:disabled { color: var(--accent-text); }
 .vote-button[aria-pressed="true"]:disabled { background: var(--muted); }
 .vote-button.secondary[aria-pressed="false"]:disabled { color: var(--accent-text); background: var(--muted); }
 .ideas .vote-error { margin-top: var(--space-2); }
+.contact-email { overflow-wrap: anywhere; }

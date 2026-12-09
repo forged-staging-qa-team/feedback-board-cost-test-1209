@@ -57,7 +57,11 @@ describe('GET /privacy', () => {
     // recorded before its body or password is checked, so a page saying
     // refused attempts in general are not recorded would be false.
     expect(keep).toMatch(/Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all\./);
-    expect(keep).toMatch(/An attempt the limit lets through is recorded even if the app then turns it down, for example for a wrong password\./);
+    // An attempt the limit lets through is not always recorded: a new address
+    // while the limit is full goes through untracked. So the page only says a
+    // recorded attempt stays recorded when the app then turns it down.
+    expect(keep).toMatch(/Once an attempt is recorded, it stays recorded even if the app then turns it down, for example for a wrong password\./);
+    expect(keep).not.toMatch(/lets through is recorded/);
     expect(keep).not.toMatch(/Refused attempts/);
     expect(keep).toMatch(/Recorded attempts are kept only in memory and are lost when the app restarts\./);
     expect(keep).not.toMatch(/Each sign-up or sign-in attempt is counted/);
@@ -71,11 +75,28 @@ describe('GET /privacy', () => {
     expect(text).toMatch(/no way for you to change or delete your account or an idea yourself/);
   });
 
+  it('says the account creation time is only stored with the account, with no other use', async () => {
+    const { text } = await get(withEmail);
+    const why = text.split('<h2>Why we collect it</h2>')[1].split('<h2>')[0];
+    expect(why).toMatch(/The time your account was created is stored as part of your account record\. The app makes no other use of it today\./);
+  });
+
+  it('lets long contact addresses wrap instead of widening the page', async () => {
+    const css = (await request(createApp({ db: openDatabase(':memory:') })).get('/styles.css')).text;
+    expect(css).toMatch(/\.contact-email\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    for (const email of ['privacyrequestanddataprotectionofficer@internationalcompany.example', 'a@b.example', '"x@y"@[192.0.2.1]']) {
+      const { text } = await get({ ...withEmail, contactEmail: email });
+      const links = [...text.matchAll(/<a [^>]*href="mailto:[^"]*"[^>]*>/g)].map((m) => m[0]);
+      expect(links.length).toBe(2);
+      for (const a of links) expect(a).toMatch(/class="contact-email"/);
+    }
+  });
+
   it('with the email set, shows Contact us with the name and a mailto link', async () => {
     const { text } = await get(withEmail);
     const contact = text.split('<h2>Contact us</h2>')[1].split('<h2>')[0];
     expect(contact).toContain('Acme Co');
-    expect(contact).toContain('<a href="mailto:privacy@acme.example">privacy@acme.example</a>');
+    expect(contact).toContain('<a href="mailto:privacy@acme.example" class="contact-email">privacy@acme.example</a>');
     expect(text).toMatch(/You can ask us to change or delete them by emailing <a href="mailto:privacy@acme.example">/);
   });
 
