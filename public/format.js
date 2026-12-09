@@ -13,3 +13,8 @@ export function postedLabel(createdAt, now = new Date()) {
 export function countLabel(n) {
   return n === 1 ? '1 idea' : `${n} ideas`;
 }
+
+export function votesLabel(n) {
+  const v = Number.isSafeInteger(n) && n > 0 ? n : 0;
+  return v === 1 ? '1 vote' : `${v} votes`;
+}
