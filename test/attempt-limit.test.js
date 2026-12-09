@@ -234,6 +234,74 @@ describe('createAttemptLimiter', () => {
     expect(timers.filter((t) => !t.cancelled && !t.ran)).toHaveLength(0);
   });
 
+  it('removes each attempt 15 minutes after it was made, even while its address stays active', () => {
+    const clock = fakeClock();
+    const timers = [];
+    const schedule = (fn, ms) => timers.push({ fn, at: clock.now() + ms });
+    // Runs every timer due by `to`, in time order, as an idle event loop would.
+    const runUntil = (to) => {
+      for (;;) {
+        timers.sort((x, y) => x.at - y.at);
+        if (!timers.length || timers[0].at > to) break;
+        const due = timers.shift();
+        clock.set(Math.max(clock.now(), due.at));
+        due.fn();
+      }
+      clock.set(to);
+    };
+    const limiter = createAttemptLimiter({ now: clock.now, schedule });
+    // Raw timestamps, read without any cleanup.
+    const raw = () => Object.fromEntries([...limiter.keys()].map((k) => [k, [...limiter.timestamps(k)]]));
+
+    limiter.hit('a'); // minute 0
+    runUntil(2 * MIN);
+    limiter.hit('b'); // minute 2
+    runUntil(14 * MIN);
+    limiter.hit('a'); // minute 14
+    runUntil(WINDOW - 1);
+    expect(raw()).toEqual({ b: [2 * MIN], a: [0, 14 * MIN] });
+    // The minute-0 attempt goes at minute 15 although 'a' was hit at minute 14.
+    runUntil(WINDOW);
+    expect(raw()).toEqual({ b: [2 * MIN], a: [14 * MIN] });
+    runUntil(2 * MIN + WINDOW);
+    expect(raw()).toEqual({ a: [14 * MIN] });
+    // A related case: several attempts by one address, each dropped on its own time.
+    runUntil(20 * MIN);
+    limiter.hit('c');
+    runUntil(21 * MIN);
+    limiter.hit('c');
+    runUntil(22 * MIN);
+    limiter.hit('c');
+    runUntil(14 * MIN + WINDOW);
+    expect(raw()).toEqual({ c: [20 * MIN, 21 * MIN, 22 * MIN] });
+    runUntil(20 * MIN + WINDOW);
+    expect(raw()).toEqual({ c: [21 * MIN, 22 * MIN] });
+    runUntil(21 * MIN + WINDOW);
+    expect(raw()).toEqual({ c: [22 * MIN] });
+    // Attempts still inside the window keep counting toward the limit.
+    expect(limiter.count('c')).toBe(1);
+    runUntil(22 * MIN + WINDOW);
+    expect(raw()).toEqual({});
+    expect(timers).toHaveLength(0);
+  });
+
+  it('still refuses the 21st attempt in 15 minutes when the timer has pruned older ones', () => {
+    const clock = fakeClock();
+    const timers = [];
+    const schedule = (fn, ms) => timers.push({ fn, at: clock.now() + ms });
+    const limiter = createAttemptLimiter({ now: clock.now, schedule });
+    for (let i = 0; i < 20; i++) {
+      clock.set(i * 1000);
+      expect(limiter.hit('a').allowed).toBe(true);
+    }
+    expect(limiter.hit('a')).toEqual({ allowed: false, retryAfter: 900 - 19 });
+    clock.set(WINDOW);
+    timers.sort((x, y) => x.at - y.at).shift().fn();
+    expect([...limiter.timestamps('a')]).toHaveLength(19);
+    expect(limiter.hit('a').allowed).toBe(true);
+    expect(limiter.hit('a').allowed).toBe(false);
+  });
+
   it('drops expired addresses when its size or counts are read, even with no timer', () => {
     const clock = fakeClock();
     const limiter = createAttemptLimiter({ now: clock.now });
