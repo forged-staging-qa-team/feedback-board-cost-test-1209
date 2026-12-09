@@ -253,6 +253,7 @@ export function initIdeaList(doc, fetchImpl) {
 }
 
 export function initIdeaForm(doc, fetchImpl) {
+  startVoting(doc, fetchImpl);
   const form = doc.getElementById('idea-form');
   const button = doc.getElementById('submit');
   const status = doc.getElementById('form-status');
