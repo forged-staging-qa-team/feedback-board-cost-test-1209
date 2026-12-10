@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
+import { validateStatus } from '../public/status.js';
 import { validateAccount } from '../public/account-validate.js';
 import {
   attachUser,
@@ -129,7 +130,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
 
   // Vote totals and the requester's own flag come from the one query. With a
   // null user id (signed out) the EXISTS never matches, so voted is 0.
-  const listSelect = `SELECT id, title, description, created_at,
+  const listSelect = `SELECT id, title, description, created_at, status, note,
             (SELECT COUNT(*) FROM votes WHERE votes.idea_id = ideas.id) AS votes,
             EXISTS (SELECT 1 FROM votes WHERE votes.idea_id = ideas.id AND votes.user_id = ?) AS voted
        FROM ideas ORDER BY `;
@@ -139,6 +140,17 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
     new: db?.prepare(`${listSelect}created_at DESC, id DESC`),
   };
   const findIdea = db?.prepare('SELECT id FROM ideas WHERE id = ?');
+  const findIdeaStatus = db?.prepare('SELECT id, status, note, done_at FROM ideas WHERE id = ?');
+  const updateIdeaStatus = db?.prepare('UPDATE ideas SET status = ?, note = ?, done_at = ? WHERE id = ?');
+  const insertStatusHistory = db?.prepare(
+    `INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at)
+     VALUES (?, 'status', ?, ?, ?, ?, ?)`,
+  );
+  const listHistory = db?.prepare(
+    `SELECT h.id, h.idea_id, i.title AS idea_title, h.kind, h.from_status, h.to_status, h.from_note, h.to_note, h.created_at
+       FROM idea_history h JOIN ideas i ON i.id = h.idea_id
+      ORDER BY h.created_at DESC, h.id DESC`,
+  );
   const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
   const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
   const voteState = db?.prepare(
@@ -163,7 +175,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
     if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
-    res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at, votes: 0, voted: false });
+    res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at, status: 'under_review', note: '', votes: 0, voted: false });
   });
 
   // Sign-up and sign-in share one attempt count per client address (req.ip;
@@ -280,6 +292,52 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   };
   app.post('/api/ideas/:id/vote', accountPost, vote(true));
   app.delete('/api/ideas/:id/vote', accountPost, vote(false));
+
+  // Admin routes live under /api/admin because /api/ideas/:id refuses PUT/PATCH/DELETE.
+  // Same guard chain as voting, then requireAdmin, then validation, then 404.
+  // Read, compare, update and history insert run in one transaction. Never
+  // counted by the attempt limit.
+  app.post('/api/admin/ideas/:id/status', accountPost, requireAdmin, (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const { status, note, errors } = validateStatus(req.body);
+      if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
+      const ideaId = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+      if (ideaId === null || !Number.isSafeInteger(ideaId)) return res.status(404).json({ error: 'That idea does not exist.' });
+
+      let result;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const before = findIdeaStatus.get(ideaId);
+        if (!before) result = null;
+        else if (before.status === status && before.note === note) result = { id: before.id, status, note, changed: false };
+        else {
+          const now = new Date().toISOString();
+          let doneAt = null;
+          if (status === 'done') doneAt = before.status === 'done' ? (before.done_at ?? now) : now;
+          updateIdeaStatus.run(status, note, doneAt, ideaId);
+          insertStatusHistory.run(ideaId, before.status, status, before.note, note, now);
+          result = { id: before.id, status, note, changed: true };
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      if (!result) return res.status(404).json({ error: 'That idea does not exist.' });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/admin/history', requireAdmin, (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store').json(listHistory.all().map((row) => ({ ...row, id: Number(row.id), idea_id: Number(row.idea_id) })));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Posted ideas are never edited or deleted.
   app.all(['/api/ideas', '/api/ideas/:id'], (req, res, next) => {

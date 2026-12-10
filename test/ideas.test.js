@@ -39,7 +39,7 @@ describe('POST /api/ideas', () => {
     const res = await post({ title: '  Dark mode ', description: '  Please add it.  ', created_at: '2000-01-01T00:00:00.000Z' });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ title: 'Dark mode', description: 'Please add it.' });
-    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'title', 'voted', 'votes']);
+    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'note', 'status', 'title', 'voted', 'votes']);
     const t = Date.parse(res.body.created_at);
     expect(t).toBeGreaterThanOrEqual(before);
     expect(t).toBeLessThanOrEqual(Date.now());
@@ -287,7 +287,7 @@ describe('GET /api/ideas', () => {
     ins('tie2', '2024-02-01T00:00:00.000Z');
     const res = await request(app).get('/api/ideas?sort=new');
     expect(res.body.map((i) => i.title)).toEqual(['new', 'tie2', 'tie1', 'old']);
-    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'votes', 'voted']);
+    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'votes', 'voted']);
   });
   it('defaults to most votes, ties newest then higher id', async () => {
     ins('old', '2024-01-01T00:00:00.000Z');
