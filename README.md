@@ -37,3 +37,12 @@ Each client address gets at most 20 sign-up or sign-in attempts in any 15 minute
 
 ## Hosting
 Needs a persistent, writable disk for the SQLite file (set up manually by a person).
+
+## Admin
+There is no admin until a person runs a command on the server, against an account that already signed up:
+
+```
+npm run set-admin -- person@example.com
+```
+
+It uses the same database as the app (`DATABASE_PATH`), matches the email in any letter case, and prints which account is now admin. With no email, or an email that has no account, it prints an error, exits with a non-zero code and changes nothing (the current admin stays admin). Only one account is admin at a time: running it for another email moves admin to that account. Admin can never be claimed through sign-up; accounts created there are never admin, and the command never creates an account or asks for a password.

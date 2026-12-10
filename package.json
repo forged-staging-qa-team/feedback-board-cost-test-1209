@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "set-admin": "node scripts/set-admin.js",
     "test": "vitest run"
   },
   "dependencies": {
