@@ -10,7 +10,7 @@ const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.n
 
 describe('db', () => {
   it('creates ideas table with anonymous columns', () => {
-    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at']);
+    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'done_at']);
   });
   it('uses DATABASE_PATH, creating parent folder', () => {
     const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'sub', 'x.db');
@@ -255,5 +255,24 @@ describe('admin flag', () => {
       .send({ email: 'new@example.com', password: 'correct horse' });
     expect(res.status).toBe(201);
     expect(db.prepare('SELECT is_admin FROM users').get().is_admin).toBe(0);
+  });
+  it('upgrades an old file idempotently and defaults new ideas', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'old.db');
+    const old = new DatabaseSync(f);
+    old.exec("CREATE TABLE ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL); INSERT INTO ideas (title, description, created_at) VALUES ('a','b','2024-01-01T00:00:00.000Z')");
+    old.close();
+    openDatabase(f).close();
+    const db = openDatabase(f);
+    expect(db.prepare('SELECT * FROM ideas').all()).toEqual([
+      { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null },
+    ]);
+    db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('c','d','x')").run();
+    expect(db.prepare('SELECT status, note, done_at FROM ideas WHERE id = 2').get()).toEqual({ status: 'under_review', note: '', done_at: null });
+    expect(() => db.prepare("UPDATE ideas SET status = 'bogus'").run()).toThrow();
+  });
+  it('has a history table without account columns', () => {
+    const h = openDatabase(':memory:').prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name);
+    expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at']);
   });
 });
