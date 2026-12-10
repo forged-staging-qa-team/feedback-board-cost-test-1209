@@ -1,4 +1,9 @@
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// What Node accepts in an HTTP header value: tab, visible ASCII, space and
+// Latin-1 bytes. Anything else (CR, LF, NUL and other control characters,
+// DEL, or a character above U+00FF such as a smart quote, dash or emoji)
+// makes Node refuse the header, so every send would fail.
+const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
 
 // Returns { on: true, settings: { token, from, baseUrl }, warning: null }
 // or { on: false, settings: null, warning } (warning is null when nothing is set).
@@ -11,8 +16,7 @@ export function readEmailSettings(env = process.env) {
   const missing = [];
   const invalid = [];
   if (!token) missing.push('POSTMARK_SERVER_TOKEN');
-  // Node refuses these in an HTTP header value, so every send would fail.
-  else if (/[\r\n\0]/.test(token)) invalid.push('POSTMARK_SERVER_TOKEN');
+  else if (!HEADER_VALUE.test(token)) invalid.push('POSTMARK_SERVER_TOKEN');
   if (!from) missing.push('POSTMARK_FROM_EMAIL');
   else if (!EMAIL.test(from)) invalid.push('POSTMARK_FROM_EMAIL');
   let baseUrl = '';
