@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { loadLocalEnv } from './env.js';
 
 // Auth0 pieces for the admin sign-in (Authorization Code flow with PKCE).
 // This module only reads settings, builds the login redirect, exchanges the
@@ -59,8 +60,10 @@ export function readAuth0Config(env = process.env) {
 
 const randomToken = (bytes = 32) => randomBytes(bytes).toString('base64url');
 
+// Without `env`, the settings come from the process environment plus a local
+// `.env` file in the working folder (the environment wins).
 export function createAuth0({
-  env = process.env,
+  env = loadLocalEnv(),
   fetchImpl = globalThis.fetch,
   jwks,
   now = () => Date.now(),
