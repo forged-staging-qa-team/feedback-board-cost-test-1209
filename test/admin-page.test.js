@@ -354,3 +354,146 @@ describe('button while the history reloads', () => {
     expect(doc.getElementById('saved-1').textContent).toBe('Saved.');
   });
 });
+
+describe('merge control', () => {
+  const ideas = [
+    { id: 1, title: 'Duplicate <b>x</b>', status: 'under_review', note: '' },
+    { id: 2, title: 'Kept', status: 'under_review', note: '' },
+    { id: 3, title: 'Third', status: 'under_review', note: '' },
+  ];
+  const mergeRow = { id: 5, idea_id: 1, idea_title: 'Duplicate <b>x</b>', kind: 'merge', into_idea_id: 2, into_idea_title: 'Kept', created_at: '2025-12-10T14:15:00.000Z' };
+  const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
+  const el = (name, n) => doc.getElementById(`${name}-${n}`);
+  const click = (node) => node.dispatchEvent(new doc.defaultView.Event('click', { bubbles: true, cancelable: true }));
+  const page = (routes) => {
+    doc = new JSDOM(renderAdminPage({ ideas }), { runScripts: 'outside-only' }).window.document;
+    fetchMock = vi.fn((url, init) => routes(url, init));
+    initAdminPage(doc, fetchMock);
+  };
+  const choose = (n, value) => {
+    el('merge-into', n).value = String(value);
+    el('merge-into', n).dispatchEvent(new doc.defaultView.Event('change', { bubbles: true }));
+  };
+
+  it('with no idea chosen shows a field message and sends nothing', async () => {
+    page(() => reply(200, []));
+    click(el('merge-open', 1));
+    await tick();
+    expect(el('merge-error', 1).hidden).toBe(false);
+    expect(el('merge-error', 1).textContent).toBe('Choose the idea to keep.');
+    expect(el('merge-into', 1).getAttribute('aria-describedby')).toContain('merge-error-1');
+    expect(el('merge-confirm', 1).hidden).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('Merge… shows the confirmation naming both ideas and sends nothing; Cancel hides it and returns focus', async () => {
+    page(() => reply(200, []));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    const confirm = el('merge-confirm', 1);
+    expect(confirm.hidden).toBe(false);
+    expect(confirm.textContent).toContain('Merge \u201CDuplicate <b>x</b>\u201D into \u201CKept\u201D?');
+    expect(confirm.textContent).toContain('Its votes move to \u201CKept\u201D (each person counted once) and it disappears from the Ideas page. This cannot be undone.');
+    expect(confirm.querySelector('b')).toBeNull();
+    expect(doc.activeElement).toBe(confirm);
+    expect([...confirm.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Merge', 'Cancel']);
+    expect(fetchMock).not.toHaveBeenCalled();
+    click(confirm.querySelector('.merge-cancel'));
+    expect(confirm.hidden).toBe(true);
+    expect(doc.activeElement).toBe(el('merge-open', 1));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('confirming sends one request with { into }, then removes the item and option, announces and refreshes history', async () => {
+    let finish;
+    page((url, init) => (init?.method === 'POST' ? new Promise((r) => { finish = r; }) : reply(200, [mergeRow])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    const go = el('merge-confirm', 1).querySelector('.merge-go');
+    click(go);
+    click(go);
+    await tick();
+    expect(go.disabled).toBe(true);
+    expect(go.textContent).toBe('Merging\u2026');
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0][0]).toBe('/api/admin/ideas/1/merge');
+    expect(posts()[0][1].headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(posts()[0][1].body)).toEqual({ into: 2 });
+
+    finish({ status: 200, json: () => Promise.resolve({ id: 1, into: 2, votes: 3 }) });
+    await tick();
+    await tick();
+    expect(doc.querySelector('li[data-id="1"]')).toBeNull();
+    expect(doc.querySelectorAll('#admin-ideas > li')).toHaveLength(2);
+    for (const n of [2, 3]) expect(el('merge-into', n).querySelector('option[value="1"]')).toBeNull();
+    expect(doc.getElementById('admin-merged').textContent).toBe('Merged.');
+    expect(doc.getElementById('admin-merged').getAttribute('role')).toBe('status');
+    expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/admin/history');
+    const row = doc.querySelector('#history-list li');
+    expect(row.querySelector('.history-title').textContent).toBe('Duplicate <b>x</b>');
+    expect(row.querySelector('.history-change').textContent).toBe('Merged into \u201CKept\u201D');
+  });
+
+  it('disables the choice of the last remaining idea once the others are merged away', async () => {
+    page((url, init) => (init?.method === 'POST' ? reply(200, { id: 1, into: 2, votes: 0 }) : reply(200, [])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    click(el('merge-confirm', 1).querySelector('.merge-go'));
+    await tick();
+    await tick();
+    expect(el('merge-open', 3).disabled).toBe(false);
+    choose(3, 2);
+    click(el('merge-open', 3));
+    click(el('merge-confirm', 3).querySelector('.merge-go'));
+    await tick();
+    await tick();
+    expect(el('merge-open', 2).disabled).toBe(true);
+    expect(el('merge-into', 2).disabled).toBe(true);
+  });
+
+  it('shows the server message for a 409 and keeps the idea', async () => {
+    page((url, init) => (init?.method === 'POST' ? reply(409, { error: 'That idea was already merged.' }) : reply(200, [])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    click(el('merge-confirm', 1).querySelector('.merge-go'));
+    await tick();
+    await tick();
+    expect(el('merge-fail', 1).textContent).toBe('That idea was already merged.');
+    expect(el('merge-fail', 1).getAttribute('role')).toBe('alert');
+    expect(doc.querySelector('li[data-id="1"]')).not.toBeNull();
+    expect(el('merge-confirm', 1).querySelector('.merge-go').disabled).toBe(false);
+    expect(doc.getElementById('admin-merged').textContent).toBe('');
+    expect(fetchMock.mock.calls.filter(([u]) => u === '/api/admin/history')).toHaveLength(0);
+  });
+
+  it('shows the session-ended message for 401 and 403', async () => {
+    for (const status of [401, 403]) {
+      page((url, init) => (init?.method === 'POST' ? reply(status, { error: 'x' }) : reply(200, [])));
+      choose(1, 2);
+      click(el('merge-open', 1));
+      click(el('merge-confirm', 1).querySelector('.merge-go'));
+      await tick();
+      await tick();
+      expect(el('merge-fail', 1).textContent).toBe('Your admin session ended. Sign in again, then save.');
+      expect(doc.querySelector('li[data-id="1"]')).not.toBeNull();
+    }
+  });
+
+  it('says "Couldn\'t merge. Please try again." on a network failure or a 500', async () => {
+    page((url, init) => (init?.method === 'POST' ? Promise.reject(new Error('offline')) : reply(200, [])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    click(el('merge-confirm', 1).querySelector('.merge-go'));
+    await tick();
+    await tick();
+    expect(el('merge-fail', 1).textContent).toBe("Couldn't merge. Please try again.");
+    expect(doc.querySelector('li[data-id="1"]')).not.toBeNull();
+    page((url, init) => (init?.method === 'POST' ? reply(500, { error: 'boom' }) : reply(200, [])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    click(el('merge-confirm', 1).querySelector('.merge-go'));
+    await tick();
+    await tick();
+    expect(el('merge-fail', 1).textContent).toBe("Couldn't merge. Please try again.");
+  });
+});
