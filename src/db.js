@@ -66,6 +66,11 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
     db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   }
+  // Idempotent upgrade: Auth0 user id linked to an account by a server command (never by sign-up).
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'auth0_sub')) {
+    db.exec('ALTER TABLE users ADD COLUMN auth0_sub TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_auth0_sub ON users (auth0_sub) WHERE auth0_sub IS NOT NULL');
   // Idempotent upgrade: status, public note and done date on ideas.
   const ideaCols = db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
   if (!ideaCols.includes('status')) {
