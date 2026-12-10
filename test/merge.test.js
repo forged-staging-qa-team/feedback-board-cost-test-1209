@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
@@ -175,5 +179,109 @@ describe('GET /api/admin/history after a merge', () => {
     expect(res.body).toHaveLength(1);
     expect(res.body[0]).toMatchObject({ idea_id: dup, idea_title: 'Dup', kind: 'merge', into_idea_id: kept, into_idea_title: 'Kept' });
     expect(res.body[0].created_at).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+});
+
+// A vote and a merge on two connections to one database file. The merge runs
+// in a worker (test/fixtures/merge-worker.js); Atomics fix the order, so the
+// race is the same on every run. The vote's idea check is paused right after
+// it reads, the merge then runs to its commit, and only then does the vote go on.
+describe('a vote racing a merge on another connection', () => {
+  const FIND_OPEN_IDEA = 'SELECT id FROM ideas WHERE id = ? AND merged_into IS NULL';
+  let dir, fileDb, fileApp, state, worker, pauseNextCheck;
+
+  async function setupRace() {
+    dir = mkdtempSync(path.join(tmpdir(), 'fb-race-'));
+    const file = path.join(dir, 'ideas.db');
+    fileDb = openDatabase(file);
+    state = new Int32Array(new SharedArrayBuffer(16));
+    pauseNextCheck = false;
+    const prepare = fileDb.prepare.bind(fileDb);
+    fileDb.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql !== FIND_OPEN_IDEA) return statement;
+      return {
+        get: (...args) => {
+          const row = statement.get(...args);
+          if (pauseNextCheck) {
+            pauseNextCheck = false;
+            runMergeNow();
+          }
+          return row;
+        },
+      };
+    };
+    fileApp = createApp({ db: fileDb });
+    const up = async (email) => cookieOf(await own(request(fileApp).post('/api/signup')).send({ email, password: 'correct horse' }));
+    const adminCookie = await up('admin@example.com');
+    const voter = await up('voter@example.com');
+    setAdmin(fileDb, 'admin@example.com');
+    const idea = async (title) => (await request(fileApp).post('/api/ideas').send({ title, description: 'd' })).body.id;
+    const dup = await idea('Dup');
+    const kept = await idea('Kept');
+    worker = new Worker(new URL('./fixtures/merge-worker.js', import.meta.url), {
+      workerData: { file, shared: state.buffer, dup, kept, cookie: adminCookie },
+    });
+    await Atomics.waitAsync(state, 0, 0).value;
+    return { dup, kept, voter };
+  }
+
+  // Blocks this thread until the worker's merge has answered.
+  function runMergeNow() {
+    Atomics.store(state, 1, 1);
+    Atomics.notify(state, 1);
+    if (Atomics.wait(state, 3, 0, 10000) === 'timed-out') throw new Error('merge timed out');
+  }
+
+  const voteOn = (id, cookie, method = 'post') => own(request(fileApp)[method](`/api/ideas/${id}/vote`)).set('Cookie', cookie).send({});
+  const rowsOn = (id) => fileDb.prepare('SELECT user_id FROM votes WHERE idea_id = ?').all(id).length;
+
+  async function cleanup() {
+    await worker.terminate();
+    fileDb.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  it('refuses a vote whose check ran before the merge committed, leaving nothing on the duplicate', async () => {
+    const { dup, kept, voter } = await setupRace();
+    try {
+      pauseNextCheck = true;
+      const res = await voteOn(dup, voter);
+      expect(Atomics.load(state, 2)).toBe(200);
+      expect(res.status).toBe(404);
+      expect(rowsOn(dup)).toBe(0);
+      expect(rowsOn(kept)).toBe(0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('refuses an unvote whose check ran before the merge committed, keeping the moved vote', async () => {
+    const { dup, kept, voter } = await setupRace();
+    try {
+      expect((await voteOn(dup, voter)).status).toBe(200);
+      pauseNextCheck = true;
+      const res = await voteOn(dup, voter, 'delete');
+      expect(Atomics.load(state, 2)).toBe(200);
+      expect(res.status).toBe(404);
+      expect(rowsOn(dup)).toBe(0);
+      expect(rowsOn(kept)).toBe(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('moves a vote that was saved before the merge started', async () => {
+    const { dup, kept, voter } = await setupRace();
+    try {
+      expect((await voteOn(dup, voter)).body).toEqual({ votes: 1, voted: true });
+      runMergeNow();
+      expect(Atomics.load(state, 2)).toBe(200);
+      expect(rowsOn(dup)).toBe(0);
+      expect(rowsOn(kept)).toBe(1);
+      expect((await voteOn(kept, voter)).body).toEqual({ votes: 1, voted: true });
+    } finally {
+      await cleanup();
+    }
   });
 });
