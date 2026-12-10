@@ -64,7 +64,7 @@ function historyItem(entry) {
 // status, note) and `history` every recorded change, newest first.
 export function renderAdminPage({ ideas = [], history = [] } = {}) {
   return page('Admin', `
-    <p><a href="/">Back to Ideas</a></p>
+    <p><a class="back-link" href="/">Back to Ideas</a></p>
     <section aria-labelledby="admin-ideas-heading">
       <h2 id="admin-ideas-heading">Ideas</h2>
       <p id="admin-ideas-empty" class="muted"${ideas.length > 0 ? ' hidden' : ''}>No ideas yet.</p>

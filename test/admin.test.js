@@ -5,6 +5,7 @@ import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { attachUser, requireAdmin } from '../src/auth.js';
 import { setAdmin } from '../scripts/set-admin.js';
+import { JSDOM } from 'jsdom';
 
 let db, app;
 beforeEach(() => {
@@ -150,6 +151,104 @@ describe('GET /admin', () => {
   it('is not served as a static file', async () => {
     const res = await request(app).get('/admin');
     expect(res.status).toBe(401);
+  });
+});
+
+describe('GET /admin content', () => {
+  const addIdea = (title, created_at = '2025-12-10T12:00:00.000Z') =>
+    Number(db.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)').run(title, 'd', created_at).lastInsertRowid);
+  const adminPage = async () => {
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email);
+    const res = await asCookie('/admin', a);
+    expect(res.status).toBe(200);
+    return { res, d: new JSDOM(res.text).window.document };
+  };
+
+  it('lists every idea, Done ones included, with a labeled status choice, note field, counter and Save', async () => {
+    const first = addIdea('First idea', '2025-12-09T12:00:00.000Z');
+    const second = addIdea('Second idea', '2025-12-10T12:00:00.000Z');
+    db.prepare("UPDATE ideas SET status = 'done', note = ? WHERE id = ?").run('Shipped 😀', second);
+    const { d } = await adminPage();
+    const items = [...d.querySelectorAll('#admin-ideas > li')];
+    expect(items.map((li) => li.querySelector('h3').textContent)).toEqual(['Second idea', 'First idea']);
+    const [done, review] = items;
+    expect(done.querySelector('.status-badge').textContent).toBe('Done');
+    expect(review.querySelector('.status-badge').textContent).toBe('Under review');
+    expect(d.querySelector(`label[for=status-${second}]`).textContent).toBe('Status');
+    const select = d.getElementById(`status-${second}`);
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['under_review', 'Under review'],
+      ['planned', 'Planned'],
+      ['in_progress', 'In progress'],
+      ['done', 'Done'],
+    ]);
+    expect(select.value).toBe('done');
+    expect(d.getElementById(`status-${first}`).value).toBe('under_review');
+    expect(d.querySelector(`label[for=note-${second}]`).textContent).toBe('Public note');
+    expect(d.getElementById(`note-${second}`).value).toBe('Shipped 😀');
+    expect(d.getElementById(`note-count-${second}`).textContent).toBe('9 / 200');
+    expect(d.getElementById(`note-count-${first}`).textContent).toBe('0 / 200');
+    expect(d.getElementById(`note-${first}`).getAttribute('aria-describedby')).toBe(`note-count-${first}`);
+    expect(done.querySelector('button[type=submit]').textContent).toBe('Save');
+    expect(d.getElementById(`saved-${first}`).getAttribute('role')).toBe('status');
+    expect(d.getElementById(`save-error-${first}`).getAttribute('role')).toBe('alert');
+    expect(d.querySelector('script[type=module]').getAttribute('src')).toBe('/admin.js');
+    expect(d.querySelector('h1').textContent).toBe('Admin');
+    expect(d.querySelector('a[href="/"]').textContent).toBe('Back to Ideas');
+  });
+
+  it('escapes titles, notes and history values so HTML shows as text', async () => {
+    const id = addIdea('<img src=x onerror=alert(1)>');
+    const bad = '<script>alert(2)</script>"&';
+    db.prepare('UPDATE ideas SET note = ? WHERE id = ?').run(bad, id);
+    db.prepare(
+      "INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'under_review', '', ?, ?)",
+    ).run(id, bad, '2025-12-10T14:15:00.000Z');
+    const { res, d } = await adminPage();
+    expect(res.text).not.toContain('<img src=x');
+    expect(res.text).not.toContain('<script>alert');
+    expect(d.querySelector('#admin-ideas h3').textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(d.getElementById(`note-${id}`).value).toBe(bad);
+    expect(d.querySelector('#history-list .history-title').textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(d.querySelector('#history-list').textContent).toContain(bad);
+    expect(d.querySelectorAll('img, script:not([src])')).toHaveLength(0);
+  });
+
+  it('says "No changes yet." with no history, and lists changes newest first in plain words with month-first dates', async () => {
+    const id = addIdea('Dark mode');
+    const empty = await adminPage();
+    expect(empty.d.getElementById('history-empty').hidden).toBe(false);
+    expect(empty.d.getElementById('history-empty').textContent).toBe('No changes yet.');
+    expect(empty.d.querySelector('#admin-history-heading').textContent).toBe('History');
+    expect(empty.d.querySelectorAll('#history-list li')).toHaveLength(0);
+
+    const save = (body) => own(request(app).post(`/api/admin/ideas/${id}/status`)).set('Cookie', pair(signin)).send(body);
+    const signin = await post('/api/signin', ada);
+    await save({ status: 'planned', note: '' });
+    await new Promise((r) => setTimeout(r, 5));
+    await save({ status: 'planned', note: 'Soon' });
+    db.prepare('UPDATE idea_history SET created_at = ? WHERE id = 1').run('2024-12-10T14:15:00.000Z');
+    const res = await asCookie('/admin', pair(signin));
+    const d = new JSDOM(res.text).window.document;
+    expect(d.getElementById('history-empty').hidden).toBe(true);
+    const items = [...d.querySelectorAll('#history-list li')];
+    expect(items.map((li) => li.querySelector('.history-title').textContent)).toEqual(['Dark mode', 'Dark mode']);
+    expect(items[0].querySelector('.history-change').textContent).toBe('Note changed from no note to \u201CSoon\u201D');
+    expect(items[1].querySelector('.history-change').textContent).toBe('Under review to Planned');
+    expect(items[1].querySelector('time').textContent).toBe('Dec 10, 2024, 2:15 PM');
+    expect(items[0].querySelector('time').textContent).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M$/);
+  });
+
+  it('gives signed-out visitors and other accounts no ideas, history or controls', async () => {
+    const id = addIdea('Secret title');
+    db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', ?)").run(id, '2025-12-10T14:15:00.000Z');
+    const { b } = await twoAccounts();
+    setAdmin(db, ada.email);
+    for (const res of [await request(app).get('/admin'), await asCookie('/admin', b)]) {
+      expect([401, 403]).toContain(res.status);
+      for (const text of ['Secret title', 'History', 'admin-ideas', 'Save', 'admin.js']) expect(res.text).not.toContain(text);
+    }
   });
 });
 
