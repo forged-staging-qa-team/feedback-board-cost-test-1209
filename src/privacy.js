@@ -52,7 +52,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li><strong>A sign-in cookie</strong>, when you sign in. It holds a random token; we keep only a hash of the token, with the time your sign-in started and when it expires.</li>
       <li><strong>Your network address</strong>, when you sign up or sign in. The app records sign-up and sign-in attempts per address, in its memory only, to limit repeated attempts. It is never written to disk.</li>
       <li><strong>The ideas people post</strong>: the title, the description and the time posted. Posting an idea asks for no name or email, and the app does not link an idea to an account. Whatever you write in the title or description is shown to everyone, so leave out anything that identifies you.</li>
-      <li><strong>Each idea's status and optional note</strong>: every idea shows a status and may show a public note written by the admin, which is shown to everyone. The app also keeps a private record of changes to an idea's status or note (the idea, the values before and after, and the time). That record holds no account, email address or network address, and only the admin can see it. None of this is collected from you.</li>
+      <li><strong>Each idea's status and optional note</strong>: Each idea has a status and may have a note written by the admin. Both are public, like the idea itself: the app sends them with each idea to anyone who loads the list of ideas. The app also keeps a private record of each change to an idea's status or note (the idea, the status and note before and after, and the time). That record has no separate field for an account, an email address or a network address, and only the admin can see it. A note is free text the admin writes, so it can name or describe a person, and the record keeps each wording it had.</li>
     </ul>`);
 
   sections.push(`
@@ -62,7 +62,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li>The time your account was created is stored as part of your account record. The app makes no other use of it today.</li>
       <li>The sign-in cookie keeps you signed in as you move around the page.</li>
       <li>Your network address is used only to limit repeated sign-up and sign-in attempts.</li>
-      <li>The status, note and record of changes exist so the admin can run the list. They are not about you.</li>
+      <li>The status and note let the admin say where each idea stands. The private record of changes lets the admin see what changed and when.</li>
       <li>Ideas are collected to show them on the page for everyone to read.</li>
     </ul>`);
 
