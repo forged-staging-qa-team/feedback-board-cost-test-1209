@@ -93,6 +93,10 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   if (!db.prepare('PRAGMA table_info(idea_history)').all().some((c) => c.name === 'into_idea_id')) {
     db.exec('ALTER TABLE idea_history ADD COLUMN into_idea_id INTEGER REFERENCES ideas (id)');
   }
+  // Admin account that saved a status change; NULL on older rows and on merge rows.
+  if (!db.prepare('PRAGMA table_info(idea_history)').all().some((c) => c.name === 'changed_by_user_id')) {
+    db.exec('ALTER TABLE idea_history ADD COLUMN changed_by_user_id INTEGER REFERENCES users (id)');
+  }
   // At most one admin, enforced by the database itself.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin = 1');
   return db;

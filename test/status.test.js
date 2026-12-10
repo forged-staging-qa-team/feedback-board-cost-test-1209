@@ -103,6 +103,8 @@ describe('POST /api/admin/ideas/:id/status', () => {
       { idea_id: id, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'a' },
       { idea_id: id, kind: 'status', from_status: 'planned', to_status: 'planned', from_note: 'a', to_note: 'b' },
     ]);
+    const adminId = db.prepare('SELECT id FROM users WHERE email = ?').get('admin@example.com').id;
+    expect(history().map((r) => r.changed_by_user_id)).toEqual([adminId, adminId]);
     expect(history()[0].created_at).toMatch(/^\d{4}-\d\d-\d\dT/);
   });
 
@@ -187,9 +189,17 @@ describe('GET /api/admin/history', () => {
       [b, 'Beta', 'status', 'under_review', 'done', '', 'Shipped'],
       [a, 'Alpha', 'status', 'under_review', 'planned', '', ''],
     ]);
-    expect(Object.keys(res.body[0]).sort()).toEqual(['created_at', 'from_note', 'from_status', 'id', 'idea_id', 'idea_title', 'into_idea_id', 'into_idea_title', 'kind', 'to_note', 'to_status']);
+    expect(Object.keys(res.body[0]).sort()).toEqual(['changed_by_email', 'created_at', 'from_note', 'from_status', 'id', 'idea_id', 'idea_title', 'into_idea_id', 'into_idea_title', 'kind', 'to_note', 'to_status']);
 
     expect(res.body[0]).toMatchObject({ into_idea_id: null, into_idea_title: null });
+    expect(res.body.map((r) => r.changed_by_email)).toEqual(['admin@example.com', 'admin@example.com', 'admin@example.com']);
+    // Rows saved before the changer was recorded, and merge rows, have no email.
+    db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', '2000-01-01T00:00:00.000Z')").run(a);
+    const old = (await request(app).get('/api/admin/history').set('Cookie', admin)).body.at(-1);
+    expect(old.changed_by_email).toBeNull();
+    expect(Object.keys(old).sort()).toEqual(Object.keys(res.body[0]).sort());
+    // Nothing the signed-out or other-account answers carry names the admin.
+    expect(JSON.stringify(none.body)).not.toContain('admin@example.com');
     for (const url of ['/api/ideas', '/api/ideas?sort=new', '/api/me']) {
       expect(JSON.stringify((await request(app).get(url).set('Cookie', admin)).body)).not.toMatch(/from_status|idea_history/);
     }

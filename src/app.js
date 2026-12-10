@@ -144,13 +144,14 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const findIdeaStatus = db?.prepare('SELECT id, status, note, done_at FROM ideas WHERE id = ? AND merged_into IS NULL');
   const updateIdeaStatus = db?.prepare('UPDATE ideas SET status = ?, note = ?, done_at = ? WHERE id = ?');
   const insertStatusHistory = db?.prepare(
-    `INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at)
-     VALUES (?, 'status', ?, ?, ?, ?, ?)`,
+    `INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at, changed_by_user_id)
+     VALUES (?, 'status', ?, ?, ?, ?, ?, ?)`,
   );
   const listHistory = db?.prepare(
     `SELECT h.id, h.idea_id, i.title AS idea_title, h.kind, h.from_status, h.to_status, h.from_note, h.to_note, h.created_at,
-            h.into_idea_id, k.title AS into_idea_title
+            h.into_idea_id, k.title AS into_idea_title, u.email AS changed_by_email
        FROM idea_history h JOIN ideas i ON i.id = h.idea_id LEFT JOIN ideas k ON k.id = h.into_idea_id
+       LEFT JOIN users u ON u.id = h.changed_by_user_id
       ORDER BY h.created_at DESC, h.id DESC`,
   );
   const findMergeIdea = db?.prepare('SELECT id, merged_into FROM ideas WHERE id = ?');
@@ -343,7 +344,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
           let doneAt = null;
           if (status === 'done') doneAt = before.status === 'done' ? (before.done_at ?? now) : now;
           updateIdeaStatus.run(status, note, doneAt, ideaId);
-          insertStatusHistory.run(ideaId, before.status, status, before.note, note, now);
+          insertStatusHistory.run(ideaId, before.status, status, before.note, note, now, req.user.id);
           result = { id: before.id, status, note, changed: true };
         }
         db.exec('COMMIT');
