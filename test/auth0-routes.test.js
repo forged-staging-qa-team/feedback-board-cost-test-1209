@@ -366,7 +366,7 @@ describe('with an Auth0 setting missing', () => {
         const res = await request(app).get(path).set('Cookie', `auth0_login=${'A'.repeat(43)}`);
         expect(res.status).toBe(503);
         expect(res.headers['cache-control']).toBe('no-store');
-        expect(res.text).toContain("Admin sign-in isn't set up yet. The site owner needs to add the Auth0 settings.");
+        expect(res.text).toContain('Admin sign-in isn&#39;t set up yet. The site owner needs to add the Auth0 settings.');
         expect(res.text).toContain('<a href="/">Back to Ideas</a>');
         expect(res.headers.location).toBeUndefined();
         expect(cookieNamed(res, 'session')).toBeUndefined();
