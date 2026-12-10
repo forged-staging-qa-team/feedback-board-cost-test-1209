@@ -312,8 +312,22 @@ function scrollToCard(doc, card) {
     }
   }
   const reduced = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-  voting.scrollingTo = card;
+  // A card already fully on screen does not scroll (and fires no scrollend),
+  // so it never counts as being scrolled to.
+  voting.scrollingTo = onScreen(doc, card, true) ? null : card;
   card.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+}
+
+// Stops a smooth scroll the page started (scrollToCard) where it is now. A
+// scroll to the same spot cancels a running one in browsers; the page does
+// not move. Used when cards move while that scroll is still running, so it
+// cannot carry the card's new place off screen.
+function stopScroll(doc) {
+  const voting = votingFor(doc);
+  if (!voting.scrollingTo) return;
+  voting.scrollingTo = null;
+  const view = doc.defaultView;
+  view?.scrollTo?.({ left: view.scrollX ?? 0, top: view.scrollY ?? 0, behavior: 'instant' });
 }
 
 function refreshIdeaSection(doc) {
@@ -391,13 +405,14 @@ function loadList(doc, sort) {
     // one that was already scrolled away does not pull the page to it.
     const focused = list.contains(doc.activeElement) ? doc.activeElement : null;
     const wasOnScreen = focused ? onScreen(doc, focused, false) : false;
-    // The latest idea posted while this load was out was scrolled to when it
-    // was posted; if it is on screen, or the scroll to it is still running,
-    // it stays in view wherever the answer puts it. One the visitor scrolled
-    // away from is left alone.
-    const posted = voting.lastPosted && current.includes(voting.lastPosted) && !before.has(voting.lastPosted)
-      ? voting.lastPosted : null;
-    const postedOnScreen = posted ? voting.scrollingTo === posted || onScreen(doc, posted, false) : false;
+    // A post still being scrolled to (posted before or during this load) is
+    // kept in view wherever the answer puts it, and so is the latest idea
+    // posted while this load was out if it is on screen. One the visitor
+    // scrolled away from is left alone.
+    const scrolling = voting.scrollingTo && current.includes(voting.scrollingTo) ? voting.scrollingTo : null;
+    const posted = scrolling
+      ?? (voting.lastPosted && current.includes(voting.lastPosted) && !before.has(voting.lastPosted) ? voting.lastPosted : null);
+    const postedOnScreen = posted ? posted === scrolling || onScreen(doc, posted, false) : false;
     const kept = new Set();
     const shown = ideas.map((idea) => {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
@@ -410,6 +425,9 @@ function loadList(doc, sort) {
     for (const item of current) {
       if (!kept.has(item) && !before.has(item)) insertInOrder(doc, list, item, sort);
     }
+    // The running scroll heads for where the post was, not where it is now:
+    // stop it, even when the post is on screen at its new place.
+    if (scrolling) stopScroll(doc);
     if (focused && list.contains(focused)) {
       if (doc.activeElement !== focused) focused.focus({ preventScroll: true });
       if (doc.activeElement === focused && wasOnScreen && !onScreen(doc, focused, true)) {
