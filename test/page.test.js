@@ -2915,6 +2915,96 @@ describe('status badge and note on cards', () => {
     expect(listUrls()).toEqual(['/api/ideas?sort=votes', '/api/ideas?sort=votes']);
   });
 
+  describe('overlapping list and sign-in refresh answers', () => {
+    const older = () => [idea(1, 'One', { status: 'under_review', note: 'Old note' }), idea(2, 'Two', { status: 'planned' })];
+    const newer = () => [idea(1, 'One', { status: 'done', note: 'New note' }), idea(2, 'Two', { status: 'in_progress', note: 'Going' })];
+    const shows = () => [1, 2].map((id) => [badge(id), noteOf(id)?.textContent ?? null]);
+    const NEW = [['Done', 'New note'], ['In progress', 'Going']];
+
+    // Sign-in refresh sent first (it is lists[1]), then a sort switch (lists[2]).
+    async function refreshThenSort() {
+      start();
+      answer(me[0], 200, { email: 'me@example.com' });
+      await flush();
+      answer(lists[0], 200, older());
+      await flush();
+      const cards = [card(1), card(2)];
+      await press('Newest');
+      expect(listUrls()).toEqual(['/api/ideas?sort=votes', '/api/ideas?sort=votes', '/api/ideas?sort=new']);
+      return cards;
+    }
+
+    // Sort switch sent first (lists[1]), then the sign-in refresh (lists[2]).
+    async function sortThenRefresh() {
+      start();
+      answer(lists[0], 200, older());
+      await flush();
+      const cards = [card(1), card(2)];
+      await press('Newest');
+      answer(me[0], 200, { email: 'me@example.com' });
+      await flush();
+      expect(listUrls()).toEqual(['/api/ideas?sort=votes', '/api/ideas?sort=new', '/api/ideas?sort=votes']);
+      return cards;
+    }
+
+    it('a late older sign-in refresh does not overwrite the newer sort answer', async () => {
+      const cards = await refreshThenSort();
+      answer(lists[2], 200, newer());
+      await flush();
+      expect(shows()).toEqual(NEW);
+      answer(lists[1], 200, older());
+      await flush();
+      expect(shows()).toEqual(NEW);
+      expect([card(1), card(2)]).toEqual(cards);
+    });
+
+    it('an older sign-in refresh arriving first is replaced by the newer sort answer', async () => {
+      await refreshThenSort();
+      answer(lists[1], 200, older());
+      await flush();
+      answer(lists[2], 200, newer());
+      await flush();
+      expect(shows()).toEqual(NEW);
+    });
+
+    it('a late older sort answer does not overwrite the newer sign-in refresh, but still orders the list', async () => {
+      const cards = await sortThenRefresh();
+      answer(lists[2], 200, newer());
+      await flush();
+      expect(shows()).toEqual(NEW);
+      answer(lists[1], 200, [...older()].reverse());
+      await flush();
+      expect(shows()).toEqual(NEW);
+      expect([...$('ideas-list').children]).toEqual([cards[1], cards[0]]);
+    });
+
+    it('an older sort answer arriving first is replaced by the newer sign-in refresh', async () => {
+      await sortThenRefresh();
+      answer(lists[1], 200, older());
+      await flush();
+      answer(lists[2], 200, newer());
+      await flush();
+      expect(shows()).toEqual(NEW);
+    });
+
+    it('status follows the newest answer even while a vote is out on the card, and the vote still lands', async () => {
+      const cards = await refreshThenSort();
+      card(1).querySelector('button.vote-button').click();
+      await flush();
+      answer(lists[2], 200, newer());
+      await flush();
+      answer(lists[1], 200, older());
+      await flush();
+      expect(shows()).toEqual(NEW);
+      answer(votes[0], 200, { votes: 1, voted: true });
+      await flush();
+      expect(card(1)).toBe(cards[0]);
+      expect(card(1).querySelector('.votes').textContent).toBe('1 vote');
+      expect(card(1).querySelector('.vote-button').getAttribute('aria-pressed')).toBe('true');
+      expect(shows()).toEqual(NEW);
+    });
+  });
+
   it('a just posted idea shows Under review with no note at once', async () => {
     await loaded([]);
     type('title', 'Mine');
