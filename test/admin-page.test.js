@@ -315,3 +315,18 @@ describe('history note whitespace', () => {
     }
   });
 });
+
+describe('button while the history reloads', () => {
+  it('is back to Save with the confirmation as soon as the save answers', async () => {
+    const pending = manualPage([{ id: 1, title: 'Idea', status: 'under_review', note: '' }]);
+    submitIdea(1);
+    await tick();
+    pending[0].resolve(ok({ id: 1, status: 'under_review', note: '' }));
+    await tick();
+    expect(pending[1].url).toBe('/api/admin/history');
+    const button = doc.querySelector('button[type=submit]');
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe('Save');
+    expect(doc.getElementById('saved-1').textContent).toBe('Saved.');
+  });
+});
