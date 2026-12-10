@@ -172,6 +172,43 @@ export function clearSessionCookie(env = process.env) {
   return cookie('', 0, env);
 }
 
+// The Auth0 login cookie: a random value whose SHA-256 hash keys one row of
+// auth0_login_transactions. It never holds the PKCE verifier or the nonce.
+// Path=/auth so only /auth/login and /auth/callback ever see it.
+export const LOGIN_COOKIE = 'auth0_login';
+export const LOGIN_MAX_AGE_SECONDS = 10 * 60;
+
+export function newLoginToken() {
+  return randomBytes(TOKEN_BYTES).toString('base64url');
+}
+
+// The login cookie's value from a Cookie header, or null when missing or malformed.
+export function readLoginCookie(cookieHeader) {
+  if (typeof cookieHeader !== 'string') return null;
+  for (const pair of cookieHeader.split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq === -1 || pair.slice(0, eq).trim() !== LOGIN_COOKIE) continue;
+    const value = pair.slice(eq + 1).trim();
+    if (isToken(value)) return value;
+  }
+  return null;
+}
+
+function loginCookieHeader(value, maxAge, env) {
+  const parts = [`${LOGIN_COOKIE}=${value}`, 'HttpOnly', 'SameSite=Lax', 'Path=/auth', `Max-Age=${maxAge}`];
+  if (cookieSecure(env)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function loginCookie(value, env = process.env) {
+  if (!isToken(value)) throw new TypeError('invalid login token');
+  return loginCookieHeader(value, LOGIN_MAX_AGE_SECONDS, env);
+}
+
+export function clearLoginCookie(env = process.env) {
+  return loginCookieHeader('', 0, env);
+}
+
 // Sets req.user to the signed-in { id, email, isAdmin }, or null when signed out.
 export function attachUser(db) {
   return (req, res, next) => {
