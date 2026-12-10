@@ -66,6 +66,28 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
     db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   }
+  // Idempotent upgrade: status, public note and done date on ideas.
+  const ideaCols = db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
+  if (!ideaCols.includes('status')) {
+    db.exec(`ALTER TABLE ideas ADD COLUMN status TEXT NOT NULL DEFAULT 'under_review'
+      CHECK (status IN ('under_review', 'planned', 'in_progress', 'done'))`);
+  }
+  if (!ideaCols.includes('note')) db.exec("ALTER TABLE ideas ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+  if (!ideaCols.includes('done_at')) db.exec('ALTER TABLE ideas ADD COLUMN done_at TEXT');
+  // Admin-only history; records no account, email or address (one admin only).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS idea_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      idea_id INTEGER NOT NULL REFERENCES ideas (id),
+      kind TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT,
+      from_note TEXT,
+      to_note TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idea_history_newest_first ON idea_history (created_at DESC, id DESC);
+  `);
   // At most one admin, enforced by the database itself.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin = 1');
   return db;
