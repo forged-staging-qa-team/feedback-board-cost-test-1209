@@ -16,6 +16,24 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 - `NODE_ENV`: set to `production` on a live host. It turns the cookie's `Secure` flag on unless `COOKIE_SECURE` says otherwise (default: unset, flag off).
 - `TRUST_PROXY`: set to `true` when a proxy in front of the app handles https, so sign-up and sign-in compare the page's address with the proxy's `X-Forwarded-Proto`. Without it, a host that handles https in front of the app refuses sign-up and sign-in (default: off).
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
+- `POSTMARK_SERVER_TOKEN`: Postmark Server API token (secret). Needed for new-idea emails.
+- `POSTMARK_FROM_EMAIL`: the verified sender address new-idea emails come from.
+- `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`. Used only to build the Admin link in emails, never taken from request headers.
+
+New-idea emails are on only when all three are set and valid; with none set they are off, and with some set or one invalid they are off and a warning names the missing or invalid settings (never their values).
+
+## New-idea emails
+
+For each new idea, one email goes through Postmark to the admin account's email, with the subject "New idea posted", the idea's title and a link to the Admin page (`<PUBLIC_BASE_URL>/admin#idea-N`). Failures are only logged and never retried.
+
+Manual steps:
+
+1. Create a server in Postmark and copy its Server API token.
+2. Verify the sender address (or its domain) in Postmark.
+3. Set `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM_EMAIL` and `PUBLIC_BASE_URL`.
+4. Restart the app.
+5. Post a test idea and check the email arrives and its link opens the Admin page.
+6. Review the privacy page.
 
 ## Privacy page
 `GET /privacy` serves a page (`src/privacy.js`) that says what the app collects, why, who else receives it, how long it is kept and how to ask for changes, filled in from the site settings file. It describes what the app does and is not legal advice: have a person check it before launch.
