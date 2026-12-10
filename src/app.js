@@ -130,7 +130,7 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // `siteSettings` replaces src/site-settings.js on the privacy page, for tests.
 // `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
 // given; tests pass one with a local key and a fake token endpoint), and
-// `clock` gives the current Date for Auth0 login attempts and sessions.
+// `clock` gives the current Date for Auth0 login attempts (their 10 minutes).
 export function createApp({ db, attemptLimit, siteSettings, auth0 = createAuth0(), clock = () => new Date() } = {}) {
   const app = express();
   app.locals.db = db;
@@ -531,7 +531,7 @@ export function createApp({ db, attemptLimit, siteSettings, auth0 = createAuth0(
       if (!admin) return authPage(res, 403, 'Not the admin', 'This Auth0 account is not the admin for this board.');
       // A password session (or any earlier one) never lingers alongside.
       deleteSession(db, readSessionCookie(req.headers.cookie));
-      const { token: sessionToken } = createSession(db, Number(admin.id), 'auth0', clock(), sub);
+      const { token: sessionToken } = createSession(db, Number(admin.id), 'auth0', new Date(), sub);
       res.append('Set-Cookie', sessionCookie(sessionToken)).redirect(303, '/admin');
     } catch (err) {
       console.error(err instanceof Auth0Error ? err.message : err);
