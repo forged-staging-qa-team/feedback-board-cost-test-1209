@@ -12,6 +12,7 @@ import {
   hashPassword,
   isSameOrigin,
   readSessionCookie,
+  requireAdmin,
   requireJson,
   requireSameOrigin,
   sessionCookie,
@@ -19,6 +20,7 @@ import {
 } from './auth.js';
 import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 import { renderPrivacyPage } from './privacy.js';
+import { renderAdminPage, renderAdminDenied } from './admin.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -144,7 +146,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
             EXISTS (SELECT 1 FROM votes WHERE idea_id = ? AND user_id = ?) AS voted`,
   );
 
-  const findUser = db?.prepare('SELECT id, email, password_hash FROM users WHERE email_fold(email) = email_fold(?)');
+  const findUser = db?.prepare('SELECT id, email, password_hash, is_admin FROM users WHERE email_fold(email) = email_fold(?)');
   const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
 
   // Later features read the signed-in user ({ id, email } or null) from req.user.
@@ -193,9 +195,9 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   // charset, encoding or JSON syntax.
   const accountPost = [measureBody, requireSameOrigin, requireJson, decodeJson];
   const limitedAccountPost = [originThenLimit, requireJson, decodeJson];
-  const startSession = (res, status, userId, email) => {
+  const startSession = (res, status, userId, email, admin) => {
     const { token } = createSession(db, userId);
-    res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email });
+    res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email, admin });
   };
 
   app.post('/api/signup', limitedAccountPost, async (req, res, next) => {
@@ -212,7 +214,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
         }
         throw err;
       }
-      startSession(res, 201, userId, email);
+      startSession(res, 201, userId, email, false);
     } catch (err) {
       next(err);
     }
@@ -225,7 +227,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
       const user = findUser.get(email);
       const ok = await verifyPassword(password, user ? user.password_hash : await getDummyHash());
       if (!user || !ok) return res.status(401).json({ error: 'Wrong email or password.' });
-      startSession(res, 200, user.id, user.email);
+      startSession(res, 200, user.id, user.email, user.is_admin === 1);
     } catch (err) {
       next(err);
     }
@@ -241,7 +243,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   });
 
   app.get('/api/me', (req, res) => {
-    res.set('Cache-Control', 'no-store').json({ email: req.user?.email ?? null });
+    res.set('Cache-Control', 'no-store').json({ email: req.user?.email ?? null, admin: req.user?.isAdmin === true });
   });
 
   app.get('/api/ideas', (req, res, next) => {
@@ -290,6 +292,15 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   // Registered before the static files.
   app.get('/privacy', (req, res) => {
     res.type('html').send(renderPrivacyPage(siteSettings));
+  });
+
+  // Admin page, also before the static files. attachUser only runs on /api, so
+  // it runs here too. The controls of later features go inside renderAdminPage.
+  app.get('/admin', db ? attachUser(db) : [], (req, res) => {
+    res.set('Cache-Control', 'no-store').type('html');
+    if (!req.user) return res.status(401).send(renderAdminDenied(401));
+    if (!req.user.isAdmin) return res.status(403).send(renderAdminDenied(403));
+    res.send(renderAdminPage());
   });
 
   app.use(express.static(publicDir));
