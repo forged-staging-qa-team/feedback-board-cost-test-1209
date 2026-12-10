@@ -217,8 +217,8 @@ describe('admin flag', () => {
     const info = first.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'is_admin');
     expect(info).toMatchObject({ type: 'INTEGER', notnull: 1, dflt_value: '0' });
     expect(rows(first, 'users')).toEqual([
-      { id: 1, email: 'a@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 0 },
-      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0 },
+      { id: 1, email: 'a@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 0, auth0_sub: null },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
     ]);
     first.close();
     const db = openDatabase(f);
@@ -248,13 +248,26 @@ describe('admin flag', () => {
     expect(db.prepare('SELECT COUNT(*) c FROM users WHERE is_admin = 1').get().c).toBe(1);
   });
 
+  it('has a nullable auth0_sub, unique when set, on fresh and upgraded databases', () => {
+    for (const db of [openDatabase(':memory:'), openDatabase(oldDb())]) {
+      const col = db.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'auth0_sub');
+      expect(col).toMatchObject({ type: 'TEXT', notnull: 0 });
+      const ins = db.prepare("INSERT INTO users (email, password_hash, created_at, auth0_sub) VALUES (?, 'h', 'now', ?)");
+      ins.run('x1@b.co', null);
+      ins.run('x2@b.co', null);
+      ins.run('x3@b.co', 'auth0|1');
+      expect(() => ins.run('x4@b.co', 'auth0|1')).toThrow(/UNIQUE/);
+      ins.run('x5@b.co', 'auth0|2');
+    }
+  });
+
   it('a new account created through sign-up is never admin', async () => {
     const db = openDatabase(':memory:');
     const app = createApp({ db });
     const res = await request(app).post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1')
       .send({ email: 'new@example.com', password: 'correct horse' });
     expect(res.status).toBe(201);
-    expect(db.prepare('SELECT is_admin FROM users').get().is_admin).toBe(0);
+    expect(db.prepare('SELECT is_admin, auth0_sub FROM users').get()).toMatchObject({ is_admin: 0, auth0_sub: null });
   });
   it('upgrades an old file idempotently and defaults new ideas', () => {
     const DatabaseSync = process.getBuiltinModule('node:sqlite').DatabaseSync;
@@ -316,8 +329,8 @@ describe('admin flag', () => {
       { id: 3, idea_id: 2, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: '', created_at: '2024-02-02T00:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
     ];
     const users = [
-      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1 },
-      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0 },
+      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1, auth0_sub: null },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
     ];
     const sessions = [
       { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' },
