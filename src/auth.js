@@ -88,20 +88,21 @@ export function createSession(db, userId, now = new Date()) {
   return { token, expiresAt };
 }
 
-// The signed-in user ({ id, email }) for a token, or null. An expired session
+// The signed-in user ({ id, email, isAdmin }) for a token, or null. An expired session
 // is removed and resolves to null.
 export function getSessionUser(db, token, now = new Date()) {
   if (!isToken(token)) return null;
   const tokenHash = hashToken(token);
   const row = db
-    .prepare('SELECT users.id AS id, users.email AS email, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
+    .prepare('SELECT users.id AS id, users.email AS email, users.is_admin AS is_admin, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
     .get(tokenHash);
   if (!row) return null;
   if (row.expires_at <= now.toISOString()) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
     return null;
   }
-  return { id: Number(row.id), email: row.email };
+  // Admin is read from the users row on every request, never stored in the session.
+  return { id: Number(row.id), email: row.email, isAdmin: Number(row.is_admin) === 1 };
 }
 
 export function deleteSession(db, token) {
@@ -149,7 +150,7 @@ export function clearSessionCookie(env = process.env) {
   return cookie('', 0, env);
 }
 
-// Sets req.user to the signed-in { id, email }, or null when signed out.
+// Sets req.user to the signed-in { id, email, isAdmin }, or null when signed out.
 export function attachUser(db) {
   return (req, res, next) => {
     try {
@@ -159,6 +160,15 @@ export function attachUser(db) {
       next(err);
     }
   };
+}
+
+// Guard for admin-only routes: 401 JSON with no session, 403 JSON for a
+// signed-in account that is not admin. Needs attachUser to have run; the answer
+// comes only from the users row, never from anything the client sends.
+export function requireAdmin(req, res, next) {
+  if (!req.user) return res.status(401).set('Cache-Control', 'no-store').json({ error: 'Sign in to continue.' });
+  if (!req.user.isAdmin) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'Only the admin can do this.' });
+  next();
 }
 
 function requestOrigin(req) {

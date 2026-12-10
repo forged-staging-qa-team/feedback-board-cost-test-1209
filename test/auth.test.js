@@ -101,7 +101,7 @@ describe('sessions', () => {
     expect(JSON.stringify(rows)).not.toContain(token);
     expect(rows[0].user_id).toBe(userId);
     expect(new Date(expiresAt) - new Date(rows[0].created_at)).toBe(30 * DAY);
-    expect(getSessionUser(db, token)).toEqual({ id: userId, email: 'a@example.com' });
+    expect(getSessionUser(db, token)).toEqual({ id: userId, email: 'a@example.com', isAdmin: false });
   });
 
   it('resolves an expired session to no user and removes it', () => {
@@ -115,7 +115,7 @@ describe('sessions', () => {
     const { db, userId } = dbWithUser();
     const start = new Date('2025-01-01T00:00:00.000Z');
     const { token } = createSession(db, userId, start);
-    expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY - 1))).toEqual({ id: userId, email: 'a@example.com' });
+    expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY - 1))).toEqual({ id: userId, email: 'a@example.com', isAdmin: false });
     expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY))).toBeNull();
   });
 
@@ -209,7 +209,7 @@ describe('attachUser', () => {
     const { token } = createSession(db, userId);
     const res = await request(appFor(db)).get('/me').set('Cookie', `session=${token}`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ user: { id: userId, email: 'a@example.com' } });
+    expect(res.body).toEqual({ user: { id: userId, email: 'a@example.com', isAdmin: false } });
   });
 
   it('attaches no user for a missing, malformed, unknown or expired cookie', async () => {

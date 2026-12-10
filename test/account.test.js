@@ -20,11 +20,11 @@ describe('POST /api/signup', () => {
   it('creates the account, sets a session cookie and signs the person in', async () => {
     const res = await post('/api/signup', creds);
     expect(res.status).toBe(201);
-    expect(res.body).toEqual({ email: 'ada@example.com' });
+    expect(res.body).toEqual({ email: 'ada@example.com', admin: false });
     expect(cookieOf(res)).toMatch(/^session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=\d+/);
     const me = await request(app).get('/api/me').set('Cookie', pair(res));
     expect(me.status).toBe(200);
-    expect(me.body).toEqual({ email: 'ada@example.com' });
+    expect(me.body).toEqual({ email: 'ada@example.com', admin: false });
     expect(me.headers['cache-control']).toBe('no-store');
   });
 
@@ -93,14 +93,14 @@ describe('POST /api/signup email characters', () => {
   it.each(['person@example.com', 'zoë@example.com', 'a😀@example.com'])('signs up %s with 201 and stores, reports and signs in with the same email', async (email) => {
     const res = await post('/api/signup', { email, password: creds.password });
     expect(res.status).toBe(201);
-    expect(res.body).toEqual({ email });
+    expect(res.body).toEqual({ email, admin: false });
     expect(userCount()).toBe(1);
     expect(db.prepare('SELECT email FROM users').get().email).toBe(email);
     const me = await request(app).get('/api/me').set('Cookie', pair(res));
-    expect(me.body).toEqual({ email });
+    expect(me.body).toEqual({ email, admin: false });
     const signin = await post('/api/signin', { email, password: creds.password });
     expect(signin.status).toBe(200);
-    expect(signin.body).toEqual({ email });
+    expect(signin.body).toEqual({ email, admin: false });
   });
 });
 
@@ -110,9 +110,9 @@ describe('POST /api/signin', () => {
   it('signs in with the right password, in any email letter case', async () => {
     const res = await post('/api/signin', { email: 'ADA@example.com', password: creds.password });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ email: 'ada@example.com' });
+    expect(res.body).toEqual({ email: 'ada@example.com', admin: false });
     const me = await request(app).get('/api/me').set('Cookie', pair(res));
-    expect(me.body).toEqual({ email: 'ada@example.com' });
+    expect(me.body).toEqual({ email: 'ada@example.com', admin: false });
   });
 
   it('gives the same 401 message for a wrong password and an unknown email', async () => {
@@ -142,7 +142,7 @@ describe('POST /api/signout and GET /api/me', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n).toBe(0);
     const me = await request(app).get('/api/me').set('Cookie', pair(up));
     expect(me.status).toBe(200);
-    expect(me.body).toEqual({ email: null });
+    expect(me.body).toEqual({ email: null, admin: false });
   });
 
   it('returns 204 when already signed out', async () => {
@@ -153,13 +153,13 @@ describe('POST /api/signout and GET /api/me', () => {
   it('GET /api/me is { email: null } with no cookie, and not cached', async () => {
     const me = await request(app).get('/api/me');
     expect(me.status).toBe(200);
-    expect(me.body).toEqual({ email: null });
+    expect(me.body).toEqual({ email: null, admin: false });
     expect(me.headers['cache-control']).toBe('no-store');
   });
 
   it('ignores a made-up cookie', async () => {
     const me = await request(app).get('/api/me').set('Cookie', `session=${'a'.repeat(43)}`);
-    expect(me.body).toEqual({ email: null });
+    expect(me.body).toEqual({ email: null, admin: false });
   });
 });
 
