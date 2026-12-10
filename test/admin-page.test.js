@@ -160,6 +160,30 @@ describe('history wording', () => {
     expect(describeChange({ ...entry, from_status: 'planned', from_note: 'a', to_note: '' })).toEqual(['Note changed from \u201Ca\u201D to no note']);
     expect(describeChange(entry)).toEqual(['Under review to Planned', 'Note changed from no note to \u201CSoon\u201D']);
   });
+
+  it('describes a merge with the kept idea\'s title, whatever the status columns hold', () => {
+    const merge = { ...entry, kind: 'merge', from_status: null, to_status: null, from_note: null, to_note: null, into_idea_id: 2, into_idea_title: 'Kept' };
+    expect(describeChange(merge)).toEqual(['Merged into \u201CKept\u201D']);
+    expect(describeChange({ ...merge, into_idea_title: '' })).toEqual(['Merged into \u201C\u201D']);
+    expect(describeChange({ ...merge, into_idea_title: null })).toEqual(['Merged into another idea']);
+  });
+
+  it('shows a merge in the history refreshed after a save', async () => {
+    const merge = { ...entry, id: 2, idea_title: 'Duplicate', kind: 'merge', from_status: null, to_status: null, from_note: null, to_note: null, into_idea_id: 3, into_idea_title: 'Kept <i>one</i>' };
+    await setup((url, init) => (init?.method === 'POST' ? reply(200, { id, status: 'planned', note: 'Soon', changed: true }) : reply(200, [merge, entry])));
+    $('status').value = 'planned';
+    type($('note'), 'Soon');
+    await submit();
+    await tick();
+    await tick();
+    expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/admin/history');
+    const items = doc.querySelectorAll('#history-list li');
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('.history-title').textContent).toBe('Duplicate');
+    expect(items[0].querySelector('.history-change').textContent).toBe('Merged into \u201CKept <i>one</i>\u201D');
+    expect(items[0].querySelector('i')).toBeNull();
+    expect(items[1].querySelector('.history-change').textContent).toBe('Under review to PlannedNote changed from no note to \u201CSoon\u201D');
+  });
 });
 
 // Answers the test resolves itself, in any order, so overlapping saves are
