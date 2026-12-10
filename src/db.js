@@ -75,7 +75,7 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   if (!ideaCols.includes('note')) db.exec("ALTER TABLE ideas ADD COLUMN note TEXT NOT NULL DEFAULT ''");
   if (!ideaCols.includes('done_at')) db.exec('ALTER TABLE ideas ADD COLUMN done_at TEXT');
   if (!ideaCols.includes('merged_into')) db.exec('ALTER TABLE ideas ADD COLUMN merged_into INTEGER REFERENCES ideas (id)');
-  // Admin-only history; records no account, email or address (one admin only).
+  // Admin-only history; status rows note the admin account (changed_by_user_id, added below).
   db.exec(`
     CREATE TABLE IF NOT EXISTS idea_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
