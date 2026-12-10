@@ -192,3 +192,17 @@ select[aria-invalid="true"] { border-color: var(--danger); }
 .history-line { display: block; white-space: pre-wrap; } /* keep note spacing and line breaks visible */
 .admin-list .posted { margin-top: var(--space-1); font-size: 0.875rem; color: var(--muted); }
 .back-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+
+/* Changelog page: Done ideas grouped by month. */
+.changelog-list { list-style: none; margin: 0; padding: 0; }
+.changelog-list > li {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.changelog-list h3 { margin: 0 0 var(--space-1); font-size: 1.125rem; }
+.changelog-note { margin: 0 0 var(--space-2); white-space: pre-wrap; } /* keep line breaks */
+.changelog-date { margin: 0; font-size: 0.875rem; color: var(--muted); }
+.site-footer a + a { margin-left: var(--space-3); }

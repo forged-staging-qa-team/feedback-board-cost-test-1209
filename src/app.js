@@ -21,6 +21,7 @@ import {
 } from './auth.js';
 import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 import { renderPrivacyPage } from './privacy.js';
+import { renderChangelogPage } from './changelog.js';
 import { renderAdminPage, renderAdminDenied } from './admin.js';
 
 const BODY_LIMIT = 10 * 1024;
@@ -152,6 +153,9 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
       ORDER BY h.created_at DESC, h.id DESC`,
   );
   const listAdminIdeas = db?.prepare('SELECT id, title, status, note FROM ideas ORDER BY created_at DESC, id DESC');
+  const listDone = db?.prepare(
+    "SELECT id, title, note, done_at FROM ideas WHERE status = 'done' AND done_at IS NOT NULL ORDER BY done_at DESC, id DESC",
+  );
   const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
   const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
   const voteState = db?.prepare(
@@ -351,6 +355,16 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   // Registered before the static files.
   app.get('/privacy', (req, res) => {
     res.type('html').send(renderPrivacyPage(siteSettings));
+  });
+
+  // Public changelog: Done ideas by UTC month. Reads only id, title, note and
+  // done_at; no sign-in needed, so attachUser does not run.
+  app.get('/changelog', (req, res, next) => {
+    try {
+      res.type('html').send(renderChangelogPage(listDone.all()));
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Admin page, also before the static files. attachUser only runs on /api, so

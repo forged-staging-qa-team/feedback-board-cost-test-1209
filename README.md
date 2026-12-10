@@ -35,6 +35,9 @@ Signed-in people can vote on an idea once and take the vote back (`POST` / `DELE
 ## Sign-up and sign-in attempt limit
 Each client address gets at most 20 sign-up or sign-in attempts in any 15 minutes (shared between the two); more get a 429 with a `Retry-After` header. IPv6 addresses count by their /64 block. Counts live in the app's memory only, so they reset when the app restarts, each recorded attempt is forgotten 15 minutes after it was made (and an address with its last recorded attempt; attempts the limit refuses with a 429, and attempts from new addresses while the limit is full, are not recorded; an attempt, once recorded, stays recorded even if it then fails, such as a wrong password or an invalid body), and at most 10,000 addresses are tracked at once (when all are active, new addresses are not limited and a warning is logged). The address is the connection's own address: behind a proxy every visitor shares the proxy's address, and so its limit.
 
+## Changelog
+`GET /changelog` is a public page (`src/changelog.js`, no sign-in) that lists Done ideas grouped by month in UTC, newest month first and newest done first within a month, each with its title, optional note and done date ("Done Dec 10"). An idea is dated by its last move to Done; when it leaves Done it drops off the page. Nothing is stored for the changelog itself.
+
 ## Hosting
 Needs a persistent, writable disk for the SQLite file (set up manually by a person).
 
