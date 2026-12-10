@@ -209,3 +209,15 @@ describe('status and note in idea answers', () => {
     }
   });
 });
+
+describe('merged ideas', () => {
+  it('answer 404 and save nothing', async () => {
+    const a = await postIdea('A');
+    const b = await postIdea('B');
+    db.prepare('UPDATE ideas SET merged_into = ? WHERE id = ?').run(b, a);
+    const res = await setStatus(a, { status: 'planned', note: 'x' });
+    expect(res.status).toBe(404);
+    expect(idea(a)).toEqual({ status: 'under_review', note: '', done_at: null });
+    expect(history()).toEqual([]);
+  });
+});
