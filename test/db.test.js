@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase, foldEmail } from '../src/db.js';
 import { createApp } from '../src/app.js';
+import { hashToken } from '../src/auth.js';
 
 const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
 
@@ -171,7 +172,7 @@ describe('votes', () => {
     const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'v.db');
     const first = openDatabase(f);
     seed(first);
-    first.exec("DROP TABLE votes; INSERT INTO sessions VALUES ('x',1,'n','e')");
+    first.exec("DROP TABLE votes; INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('x',1,'n','e')");
     first.close();
     for (let k = 0; k < 2; k++) {
       const db = openDatabase(f);
@@ -223,7 +224,7 @@ describe('admin flag', () => {
     first.close();
     const db = openDatabase(f);
     expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
-    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' }]);
+    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
       { user_id: 2, idea_id: 1, created_at: '2024-01-06' },
@@ -246,6 +247,56 @@ describe('admin flag', () => {
     expect(() => ins.run('d@b.co', 1)).toThrow(/UNIQUE/);
     expect(() => db.prepare("UPDATE users SET is_admin = 1 WHERE email = 'b@b.co'").run()).toThrow(/UNIQUE/);
     expect(db.prepare('SELECT COUNT(*) c FROM users WHERE is_admin = 1').get().c).toBe(1);
+  });
+
+  it('adds sessions.method: every old session row is kept as a password session, and reopening does not fail', () => {
+    const f = oldDb();
+    const first = openDatabase(f);
+    first.exec("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|a' WHERE id = 1");
+    const col = first.prepare('PRAGMA table_info(sessions)').all().find((c) => c.name === 'method');
+    expect(col).toMatchObject({ type: 'TEXT', notnull: 1, dflt_value: "'password'" });
+    first.close();
+    for (let k = 0; k < 2; k++) {
+      const db = openDatabase(f);
+      expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' }]);
+      db.close();
+    }
+  });
+
+  it('an admin session that existed before the upgrade gets 403 on its next admin request', async () => {
+    const f = oldDb();
+    const token = 'A'.repeat(43);
+    const old = new DatabaseSync(f);
+    old.prepare('INSERT INTO sessions VALUES (?, 1, ?, ?)').run(hashToken(token), '2024-01-04', '2999-01-01T00:00:00.000Z');
+    old.close();
+    const db = openDatabase(f);
+    // Admin and linked to Auth0, as it would be after the server command.
+    db.exec("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|a' WHERE id = 1");
+    const res = await request(createApp({ db })).get('/admin').set('Cookie', `session=${token}`);
+    expect(res.status).toBe(403);
+    expect((await request(createApp({ db })).get('/api/me').set('Cookie', `session=${token}`)).body).toEqual({ email: 'a@b.co', admin: false });
+  });
+
+  it('limits sessions.method to password and auth0, defaulting to password', () => {
+    const db = openDatabase(':memory:');
+    db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('a@b.co', 'h', 'now')").run();
+    const ins = db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method) VALUES (?, 1, 'n', 'e', ?)");
+    ins.run('t1', 'password');
+    ins.run('t2', 'auth0');
+    expect(() => ins.run('t3', 'other')).toThrow(/CHECK/);
+    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t4', 1, 'n', 'e')").run();
+    expect(db.prepare("SELECT method FROM sessions WHERE token_hash = 't4'").get().method).toBe('password');
+  });
+
+  it('has the Auth0 login transaction table, keyed by a hash, on fresh and upgraded databases', () => {
+    for (const db of [openDatabase(':memory:'), openDatabase(oldDb())]) {
+      const cols = db.prepare('PRAGMA table_info(auth0_login_transactions)').all();
+      expect(cols.map((c) => c.name)).toEqual(['key_hash', 'code_verifier', 'nonce', 'created_at', 'expires_at']);
+      expect(cols.find((c) => c.name === 'key_hash').pk).toBe(1);
+      expect(cols.every((c) => c.notnull === 1 || c.pk === 1)).toBe(true);
+      expect(db.prepare('PRAGMA index_list(auth0_login_transactions)').all().some((i) => i.name === 'auth0_login_transactions_expires_at')).toBe(true);
+      expect(db.prepare('SELECT COUNT(*) c FROM auth0_login_transactions').get().c).toBe(0);
+    }
   });
 
   it('has a nullable auth0_sub, unique when set, on fresh and upgraded databases', () => {
@@ -333,8 +384,8 @@ describe('admin flag', () => {
       { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
     ];
     const sessions = [
-      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' },
-      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05' },
+      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' },
+      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05', method: 'password' },
     ];
     const votes = [
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },

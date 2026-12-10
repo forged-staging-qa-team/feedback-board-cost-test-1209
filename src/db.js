@@ -71,6 +71,23 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
     db.exec('ALTER TABLE users ADD COLUMN auth0_sub TEXT');
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_auth0_sub ON users (auth0_sub) WHERE auth0_sub IS NOT NULL');
+  // Idempotent upgrade: how a session started. Rows that exist at upgrade become
+  // 'password' (the default), so an old admin session loses admin rights.
+  if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'method')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'auth0'))");
+  }
+  // Short-lived Auth0 login transactions. The key is the SHA-256 hash of a random
+  // value (never the raw value, like sessions.token_hash).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS auth0_login_transactions (
+      key_hash TEXT PRIMARY KEY,
+      code_verifier TEXT NOT NULL,
+      nonce TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS auth0_login_transactions_expires_at ON auth0_login_transactions (expires_at);
+  `);
   // Idempotent upgrade: status, public note and done date on ideas.
   const ideaCols = db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
   if (!ideaCols.includes('status')) {
