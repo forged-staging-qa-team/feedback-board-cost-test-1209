@@ -240,6 +240,24 @@ describe('GET /admin content', () => {
     expect(items[0].querySelector('time').textContent).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M$/);
   });
 
+  it('describes a merge with the kept idea\'s title, escaped, next to a status change', async () => {
+    const dup = addIdea('Duplicate title');
+    const kept = addIdea('Kept <b>title</b>', '2025-12-10T12:01:00.000Z');
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email);
+    const send = (url, body) => own(request(app).post(url)).set('Cookie', a).send(body);
+    expect((await send(`/api/admin/ideas/${kept}/status`, { status: 'planned', note: '' })).status).toBe(200);
+    expect((await send(`/api/admin/ideas/${dup}/merge`, { into: kept })).status).toBe(200);
+    const res = await asCookie('/admin', a);
+    const d = new JSDOM(res.text).window.document;
+    const items = [...d.querySelectorAll('#history-list li')];
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('.history-title').textContent).toBe('Duplicate title');
+    expect(items[0].querySelector('.history-change').textContent).toBe('Merged into \u201CKept <b>title</b>\u201D');
+    expect(items[0].querySelector('b')).toBeNull();
+    expect(items[1].querySelector('.history-change').textContent).toBe('Under review to Planned');
+  });
+
   it('gives signed-out visitors and other accounts no ideas, history or controls', async () => {
     const id = addIdea('Secret title');
     db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', ?)").run(id, '2025-12-10T14:15:00.000Z');
