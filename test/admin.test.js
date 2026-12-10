@@ -401,6 +401,31 @@ describe('Auth0 sessions and the admin link', () => {
     db.prepare("UPDATE users SET auth0_sub = 'auth0|bob' WHERE email = ?").run(bob.email);
     expect((await asCookie('/admin', b)).status).toBe(403);
   });
+
+  it('gives 403 to a session of the old Auth0 identity after relinking, and after a transfer away and back', async () => {
+    await post('/api/signup', ada);
+    await post('/api/signup', bob);
+    setAdmin(db, ada.email, 'auth0|old');
+    const old = auth0Cookie(db, ada.email, 'auth0|old');
+    const stranger = auth0Cookie(db, ada.email, 'auth0|someone-else');
+    expect((await asCookie('/admin', old)).status).toBe(200);
+    expect((await asCookie('/admin', stranger)).status).toBe(403);
+
+    setAdmin(db, ada.email, 'auth0|new');
+    expect((await asCookie('/admin', old)).status).toBe(403);
+    expect((await asCookie('/api/me', old)).body).toEqual({ email: ada.email, admin: false });
+    const fresh = auth0Cookie(db, ada.email, 'auth0|new');
+    expect((await asCookie('/admin', fresh)).status).toBe(200);
+
+    setAdmin(db, bob.email, 'auth0|bob');
+    setAdmin(db, ada.email, 'auth0|new');
+    expect((await asCookie('/admin', fresh)).status).toBe(403);
+    expect((await asCookie('/admin', old)).status).toBe(403);
+    setAdmin(db, ada.email, 'auth0|old');
+    expect((await asCookie('/admin', old)).status).toBe(403);
+    // A new sign-in as the linked identity works.
+    expect((await asCookie('/admin', auth0Cookie(db, ada.email, 'auth0|old'))).status).toBe(200);
+  });
 });
 
 describe('moving admin to another account', () => {
