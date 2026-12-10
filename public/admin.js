@@ -9,6 +9,10 @@ export const SAVED_MESSAGE = 'Saved.';
 export const SAVED_EARLIER_MESSAGE = 'Saved what you sent. Your newer changes are not saved yet.';
 export const SESSION_ENDED_MESSAGE = 'Your admin session ended. Sign in again, then save.';
 export const SAVE_FAILED_MESSAGE = "Couldn't save. Please try again.";
+export const MERGING_LABEL = 'Merging\u2026';
+export const MERGED_MESSAGE = 'Merged.';
+export const MERGE_FAILED_MESSAGE = "Couldn't merge. Please try again.";
+export const MERGE_CHOOSE_MESSAGE = 'Choose the idea to keep.';
 export const HISTORY_FAILED_MESSAGE = "Couldn't refresh the history. Reload the page to see it.";
 
 export function initAdminPage(doc, fetchImpl) {
@@ -192,11 +196,147 @@ export function initAdminPage(doc, fetchImpl) {
     if (saved) await refreshHistory();
   }
 
+  // Merge part of each idea: choose, confirm inline, send. Titles come from
+  // the page's own text nodes and go back in through textContent only.
+  const mergeParts = (box) => {
+    const id = box.dataset.id;
+    const get = (name) => doc.getElementById(`${name}-${id}`);
+    return {
+      id,
+      item: box.closest('li'),
+      select: get('merge-into'),
+      error: get('merge-error'),
+      open: get('merge-open'),
+      confirm: get('merge-confirm'),
+      text: get('merge-confirm-text'),
+      go: box.querySelector('.merge-go'),
+      cancel: box.querySelector('.merge-cancel'),
+      fail: get('merge-fail'),
+    };
+  };
+  const titleOf = (item) => item.querySelector('h3').textContent;
+  const itemById = (id) => [...list.children].find((li) => li.dataset.id === String(id));
+
+  function hideConfirm(m) {
+    m.confirm.hidden = true;
+    delete m.confirm.dataset.into;
+  }
+
+  function clearMergeMessages(m) {
+    setFieldError(m.select, m.error, '');
+    setText(m.fail, '');
+  }
+
+  function openConfirm(m) {
+    clearMergeMessages(m);
+    const into = m.select.value;
+    const kept = into ? itemById(into) : null;
+    if (!kept) {
+      hideConfirm(m);
+      setFieldError(m.select, m.error, MERGE_CHOOSE_MESSAGE);
+      m.select.focus();
+      return;
+    }
+    const dup = titleOf(m.item);
+    const keptTitle = titleOf(kept);
+    m.text.textContent = `Merge \u201C${dup}\u201D into \u201C${keptTitle}\u201D? Its votes move to \u201C${keptTitle}\u201D (each person counted once) and it disappears from the Ideas page. This cannot be undone.`;
+    m.confirm.dataset.into = into;
+    m.confirm.hidden = false;
+    m.confirm.focus();
+  }
+
+  // A merged idea leaves the list and every merge choice; a choice that
+  // pointed at it is dropped, along with any confirmation that named it.
+  function removeMerged(dupId) {
+    itemById(dupId)?.remove();
+    for (const li of list.children) {
+      const m = mergeParts(li.querySelector('.admin-merge'));
+      for (const option of [...m.select.options]) if (option.value === String(dupId)) option.remove();
+      if (m.select.value === '' && !m.confirm.hidden) hideConfirm(m);
+      const none = m.select.options.length <= 1;
+      m.select.disabled = none;
+      m.open.disabled = none;
+    }
+    doc.getElementById('admin-ideas-empty').hidden = list.children.length > 0;
+  }
+
+  async function confirmMerge(m) {
+    if (m.go.disabled) return;
+    const into = Number(m.confirm.dataset.into);
+    if (!into) return;
+    setText(m.fail, '');
+    m.go.disabled = true;
+    m.cancel.disabled = true;
+    m.go.textContent = MERGING_LABEL;
+    let merged = false;
+    try {
+      let response;
+      try {
+        response = await fetchImpl(`/api/admin/ideas/${encodeURIComponent(m.id)}/merge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ into }),
+        });
+      } catch {
+        setText(m.fail, MERGE_FAILED_MESSAGE);
+        return;
+      }
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        // Not JSON: handled by the status below.
+      }
+      if (response.status === 200) {
+        merged = true;
+        removeMerged(m.id);
+        doc.getElementById('admin-merged').textContent = MERGED_MESSAGE;
+        doc.getElementById('admin-ideas-heading').focus();
+      } else if ([400, 404, 409].includes(response.status) && typeof body?.error === 'string' && body.error) {
+        setText(m.fail, body.error);
+      } else if (response.status === 401 || response.status === 403) {
+        setText(m.fail, SESSION_ENDED_MESSAGE);
+      } else {
+        setText(m.fail, MERGE_FAILED_MESSAGE);
+      }
+    } finally {
+      m.go.disabled = false;
+      m.cancel.disabled = false;
+      m.go.textContent = 'Merge';
+    }
+    if (merged) await refreshHistory();
+  }
+
+  list.addEventListener('click', (event) => {
+    const button = event.target.closest?.('button');
+    const box = button?.closest('.admin-merge');
+    if (!box) return;
+    const m = mergeParts(box);
+    if (button === m.open) {
+      doc.getElementById('admin-merged').textContent = '';
+      openConfirm(m);
+    } else if (button === m.cancel) {
+      hideConfirm(m);
+      m.open.focus();
+    } else if (button === m.go) {
+      confirmMerge(m);
+    }
+  });
+
   list.addEventListener('submit', (event) => {
     event.preventDefault();
     save(event.target);
   });
   const onEdit = (event) => {
+    if (event.target.closest?.('.admin-merge')) {
+      // Changing the choice withdraws a confirmation and clears old messages.
+      const m = mergeParts(event.target.closest('.admin-merge'));
+      if (event.target === m.select && !m.go.disabled) {
+        hideConfirm(m);
+        clearMergeMessages(m);
+      }
+      return;
+    }
     const form = event.target.closest?.('form');
     if (!form) return;
     const p = parts(form);
