@@ -271,6 +271,27 @@ describe('GET /admin content', () => {
     expect(items[1].querySelector('.history-change').textContent).toBe('Under review to Planned');
     expect(items[1].querySelector('time').textContent).toBe('Dec 10, 2024, 2:15 PM');
     expect(items[0].querySelector('time').textContent).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M$/);
+    // Both saves name the admin who made them.
+    expect(items.map((li) => li.querySelector('.history-by').textContent)).toEqual([`Changed by ${ada.email}`, `Changed by ${ada.email}`]);
+  });
+
+  it('shows no name and no error on history saved before the changer was recorded, and none on merges', async () => {
+    const old = addIdea('Old change');
+    const dup = addIdea('Duplicate');
+    db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', ?)").run(old, '2025-12-10T14:15:00.000Z');
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email);
+    expect((await own(request(app).post(`/api/admin/ideas/${dup}/merge`)).set('Cookie', a).send({ into: old })).status).toBe(200);
+    const res = await asCookie('/admin', a);
+    expect(res.status).toBe(200);
+    const d = new JSDOM(res.text).window.document;
+    const items = [...d.querySelectorAll('#history-list li')];
+    expect(items).toHaveLength(2);
+    expect(items[1].querySelector('.history-change').textContent).toBe('Under review to Planned');
+    expect(d.querySelectorAll('.history-by')).toHaveLength(0);
+    expect(res.text).not.toContain(ada.email);
+    expect(res.text).not.toContain('Changed by');
+    expect(d.getElementById('history-error').hidden).toBe(true);
   });
 
   it('describes a merge with the kept idea\'s title, escaped, next to a status change', async () => {
@@ -298,7 +319,7 @@ describe('GET /admin content', () => {
     setAdmin(db, ada.email);
     for (const res of [await request(app).get('/admin'), await asCookie('/admin', b)]) {
       expect([401, 403]).toContain(res.status);
-      for (const text of ['Secret title', 'History', 'admin-ideas', 'Save', 'admin.js']) expect(res.text).not.toContain(text);
+      for (const text of ['Secret title', 'History', 'admin-ideas', 'Save', 'admin.js', 'Changed by', ada.email]) expect(res.text).not.toContain(text);
     }
   });
 });

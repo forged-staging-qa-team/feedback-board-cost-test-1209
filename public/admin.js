@@ -95,7 +95,14 @@ export function initAdminPage(doc, fetchImpl) {
         time.className = 'posted';
         time.dateTime = entry.created_at;
         time.textContent = historyDateLabel(entry.created_at);
-        item.append(title, change, time);
+        item.append(title, change);
+        if (entry.changed_by_email) {
+          const by = doc.createElement('span');
+          by.className = 'history-by';
+          by.textContent = `Changed by ${entry.changed_by_email}`;
+          item.append(by);
+        }
+        item.append(time);
         return item;
       }),
     );

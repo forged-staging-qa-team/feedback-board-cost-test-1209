@@ -13,7 +13,7 @@ let doc, fetchMock, id;
 const $ = (name) => doc.getElementById(`${name}-${id}`);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const reply = (status, body) => Promise.resolve({ status, json: () => (body === undefined ? Promise.reject(new Error('no json')) : Promise.resolve(body)) });
-const entry = { id: 1, idea_id: 1, idea_title: 'Dark <b>mode</b>', kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2025-12-10T14:15:00.000Z' };
+const entry = { id: 1, idea_id: 1, idea_title: 'Dark <b>mode</b>', kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2025-12-10T14:15:00.000Z', changed_by_email: 'ada@example.com' };
 
 // Renders the real admin page for one idea, then wires the script to it.
 async function setup(routes) {
@@ -44,7 +44,7 @@ describe('admin page script', () => {
     let finish;
     await setup((url, init) => {
       if (init?.method === 'POST') return new Promise((r) => { finish = r; });
-      return reply(200, [entry]);
+      return reply(200, [entry, { ...entry, id: 0, changed_by_email: null }]);
     });
     $('status').value = 'planned';
     type($('note'), '  Soon  ');
@@ -70,7 +70,10 @@ describe('admin page script', () => {
     expect($('note').value).toBe('Soon');
     expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/admin/history');
     const items = doc.querySelectorAll('#history-list li');
-    expect(items).toHaveLength(1);
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('.history-by').textContent).toBe('Changed by ada@example.com');
+    expect(items[1].querySelector('.history-by')).toBeNull(); // saved before the changer was recorded
+    expect(doc.getElementById('history-error').hidden).toBe(true);
     expect(items[0].querySelector('.history-title').textContent).toBe('Dark <b>mode</b>');
     expect(items[0].querySelector('b')).toBeNull();
     expect(items[0].querySelector('.history-change').textContent).toBe('Under review to PlannedNote changed from no note to \u201CSoon\u201D');

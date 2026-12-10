@@ -311,9 +311,9 @@ describe('admin flag', () => {
       { id: 3, title: 'Same as dark mode', description: 'dup', created_at: '2024-01-03', status: 'under_review', note: '', done_at: null, merged_into: null },
     ];
     const history = [
-      { id: 1, idea_id: 1, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2024-02-01T00:00:00.000Z', into_idea_id: null },
-      { id: 2, idea_id: 1, kind: 'status', from_status: 'planned', to_status: 'done', from_note: 'Soon', to_note: 'Shipped in 2.0', created_at: '2024-03-05T10:00:00.000Z', into_idea_id: null },
-      { id: 3, idea_id: 2, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: '', created_at: '2024-02-02T00:00:00.000Z', into_idea_id: null },
+      { id: 1, idea_id: 1, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2024-02-01T00:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
+      { id: 2, idea_id: 1, kind: 'status', from_status: 'planned', to_status: 'done', from_note: 'Soon', to_note: 'Shipped in 2.0', created_at: '2024-03-05T10:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
+      { id: 3, idea_id: 2, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: '', created_at: '2024-02-02T00:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
     ];
     const users = [
       { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1 },
@@ -333,7 +333,7 @@ describe('admin flag', () => {
       expect(db.prepare('PRAGMA table_info(ideas)').all().find((c) => c.name === 'merged_into'))
         .toMatchObject({ type: 'INTEGER', notnull: 0, dflt_value: null });
       expect(db.prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name))
-        .toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id']);
+        .toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id', 'changed_by_user_id']);
       expect(rows(db, 'ideas')).toEqual(ideas);
       expect(rows(db, 'idea_history')).toEqual(history);
       expect(rows(db, 'users')).toEqual(users);
@@ -351,9 +351,13 @@ describe('admin flag', () => {
     expect(db.prepare("SELECT idea_id, into_idea_id FROM idea_history WHERE kind = 'merge'").get()).toEqual({ idea_id: 3, into_idea_id: 1 });
     expect(db.prepare('SELECT COUNT(*) c FROM idea_history WHERE into_idea_id IS NULL').get().c).toBe(3);
     expect(() => db.prepare('UPDATE ideas SET merged_into = 99 WHERE id = 2').run()).toThrow(/FOREIGN KEY/);
+    // The changer column accepts an existing account and refuses an unknown one.
+    db.prepare('UPDATE idea_history SET changed_by_user_id = 1 WHERE id = 1').run();
+    expect(db.prepare('SELECT changed_by_user_id FROM idea_history WHERE id = 1').get().changed_by_user_id).toBe(1);
+    expect(() => db.prepare('UPDATE idea_history SET changed_by_user_id = 99 WHERE id = 2').run()).toThrow(/FOREIGN KEY/);
   });
-  it('has a history table without account columns', () => {
+  it('has a history table that can name the admin account who changed a status', () => {
     const h = openDatabase(':memory:').prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name);
-    expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id']);
+    expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id', 'changed_by_user_id']);
   });
 });

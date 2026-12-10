@@ -199,7 +199,8 @@ select[aria-invalid="true"] { border-color: var(--danger); }
 /* Disabled merge buttons (Cancel while a merge is out, Merge… with no idea left)
    keep the shared disabled look: white text on the muted gray. */
 .admin-merge button.secondary:disabled { color: var(--accent-text); background: var(--muted); border-color: var(--muted); }
-.history-title, .history-change, .admin-list .posted { display: block; }
+.history-title, .history-change, .history-by, .admin-list .posted { display: block; }
+.history-by { font-size: 0.875rem; color: var(--muted); }
 .history-line { display: block; white-space: pre-wrap; } /* keep note spacing and line breaks visible */
 .admin-list .posted { margin-top: var(--space-1); font-size: 0.875rem; color: var(--muted); }
 .back-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
