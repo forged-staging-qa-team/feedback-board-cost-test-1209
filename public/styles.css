@@ -135,3 +135,29 @@ button.secondary:disabled { color: var(--accent-text); }
    button is out (the button is disabled then). It shows the same focus ring as
    every other control, so keyboard users still see where focus is. */
 #idea-form:focus { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* Status badge and public note on each idea card. The label text is always
+   shown, so the look is never the only signal; every pair is a token pair
+   with at least 4.5:1 contrast. */
+.ideas .status-info { margin: 0 0 var(--space-2); }
+.status-badge {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+}
+.status-badge[data-status="planned"] { color: var(--accent); border: 2px solid var(--accent); }
+.status-badge[data-status="in_progress"] { color: var(--accent-text); background: var(--accent); border: 2px solid var(--accent); }
+.status-badge[data-status="done"] { color: var(--bg); background: var(--text); border: 2px solid var(--text); }
+.ideas .status-note {
+  margin-top: var(--space-1);
+  padding-left: var(--space-2);
+  border-left: 3px solid var(--border);
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
