@@ -222,7 +222,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const accountPost = [measureBody, requireSameOrigin, requireJson, decodeJson];
   const limitedAccountPost = [originThenLimit, requireJson, decodeJson];
   const startSession = (res, status, userId, email, admin) => {
-    const { token } = createSession(db, userId);
+    const { token } = createSession(db, userId, 'password');
     res.status(status).set('Cache-Control', 'no-store').set('Set-Cookie', sessionCookie(token)).json({ email, admin });
   };
 
@@ -253,7 +253,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
       const user = findUser.get(email);
       const ok = await verifyPassword(password, user ? user.password_hash : await getDummyHash());
       if (!user || !ok) return res.status(401).json({ error: 'Wrong email or password.' });
-      startSession(res, 200, user.id, user.email, user.is_admin === 1);
+      startSession(res, 200, user.id, user.email, false); // a password sign-in never gives admin rights
     } catch (err) {
       next(err);
     }
