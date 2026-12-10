@@ -22,6 +22,7 @@ import {
 import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 import { renderPrivacyPage } from './privacy.js';
 import { renderChangelogPage } from './changelog.js';
+import { FAILURE_KINDS } from './postmark.js';
 import { renderAdminPage, renderAdminDenied } from './admin.js';
 
 const BODY_LIMIT = 10 * 1024;
@@ -120,7 +121,10 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // `attemptLimit` passes options to createAttemptLimiter (clock, cap, warn,
 // schedule), for tests. Each app keeps its own counts in memory.
 // `siteSettings` replaces src/site-settings.js on the privacy page, for tests.
-export function createApp({ db, attemptLimit, siteSettings } = {}) {
+// `newIdeaEmail` is { mailer, baseUrl, log }: after each saved idea, mailer.send
+// ({ to, subject, textBody }) emails the current admin a link to it. Without it
+// (the default) nothing is sent. `log` defaults to console.error.
+export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail } = {}) {
   const app = express();
   app.locals.db = db;
   // Idle addresses are forgotten 15 minutes after their last attempt by an
@@ -128,6 +132,44 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const limiter = createAttemptLimiter({ schedule: scheduleUnref, ...attemptLimit });
 
   const insertIdea = db?.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)');
+  const findAdminEmail = db?.prepare('SELECT email FROM users WHERE is_admin = 1');
+
+  // Emails the current admin about a saved idea. Runs after the reply is sent
+  // and never throws or rejects: every failure is logged with only the idea id
+  // and the mailer's safe failure facts (never an address, token or idea text).
+  const notifyNewIdea = ({ id, title }) => {
+    const { mailer, baseUrl, log = console.error } = newIdeaEmail ?? {};
+    if (!mailer) return;
+    const report = (fields) => {
+      try {
+        log(`New-idea email failed: idea ${id}, ${fields}`);
+      } catch {
+        // Logging trouble must not matter either.
+      }
+    };
+    try {
+      const admin = findAdminEmail.get();
+      if (!admin) return;
+      const sent = mailer.send({
+        to: admin.email,
+        subject: 'New idea posted',
+        textBody: `A new idea was posted: ${title}\n\nOpen it on the Admin page: ${baseUrl}/admin#idea-${id}\n`,
+      });
+      Promise.resolve(sent).then(
+        (result) => {
+          if (result?.ok !== false) return;
+          const kind = Object.values(FAILURE_KINDS).includes(result.kind) ? result.kind : 'unknown';
+          const parts = [`kind ${kind}`];
+          if (Number.isInteger(result.status)) parts.push(`status ${result.status}`);
+          if (Number.isInteger(result.errorCode)) parts.push(`error code ${result.errorCode}`);
+          report(parts.join(', '));
+        },
+        () => report('kind rejected'),
+      );
+    } catch {
+      report('kind threw');
+    }
+  };
 
   // Vote totals and the requester's own flag come from the one query. With a
   // null user id (signed out) the EXISTS never matches, so voted is 0.
@@ -189,7 +231,9 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
     if (Object.keys(errors).length > 0) return res.status(400).json({ errors });
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
-    res.status(201).json({ id: Number(lastInsertRowid), title, description, created_at, status: 'under_review', note: '', votes: 0, voted: false });
+    const id = Number(lastInsertRowid);
+    res.status(201).json({ id, title, description, created_at, status: 'under_review', note: '', votes: 0, voted: false });
+    notifyNewIdea({ id, title });
   });
 
   // Sign-up and sign-in share one attempt count per client address (req.ip;
