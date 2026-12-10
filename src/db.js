@@ -61,5 +61,12 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
     );
     CREATE INDEX IF NOT EXISTS votes_idea_id ON votes (idea_id);
   `);
+  // Idempotent upgrade: databases created before admin existed lack the column.
+  // ALTER TABLE ADD COLUMN keeps every row as is (no table rebuild or copy).
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  }
+  // At most one admin, enforced by the database itself.
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin = 1');
   return db;
 }
