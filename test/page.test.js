@@ -1614,6 +1614,84 @@ describe('sort switch', () => {
       expect(doc.activeElement).toBe($('description'));
     });
 
+    // Finding 3: a post made while a load is out is scrolled to at once; when
+    // the answer then places it among the loaded cards, it is kept in view.
+    describe('a post made while a load is out stays in view when the answer places it', () => {
+      // Cards are 50px tall and 400px apart from `base` in a 768px window.
+      const layout = (base = 100) => {
+        win().innerHeight = 768;
+        win().HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+          const li = this.closest('li');
+          const index = li?.parentNode ? [...li.parentNode.children].indexOf(li) : 0;
+          const top = base + index * 400;
+          return { top, bottom: top + 50, left: 0, right: 100, width: 100, height: 50, x: 0, y: top };
+        };
+      };
+      const scrollsOf = (id) => scrolls.filter((s) => s.id === id);
+
+      it('during the first load: the post moved below the screen is scrolled back to', async () => {
+        start();
+        answer(me[0], 200, { email: null });
+        await flush();
+        layout();
+        await post(mine());
+        expect(scrollsOf('9')).toHaveLength(1);
+        answer(lists[0], 200, LIST);
+        await flush();
+        expect(order()).toEqual(['4', '5', '9', '6', '7']);
+        expect(scrollsOf('9')).toHaveLength(2);
+        expect(scrollsOf('9')[1].arg).toEqual({ behavior: 'smooth', block: 'nearest' });
+      });
+
+      it('during the first load with reduced motion: scrolled back to without smooth motion', async () => {
+        start();
+        answer(me[0], 200, { email: null });
+        await flush();
+        win().matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+        layout();
+        await post(mine());
+        answer(lists[0], 200, LIST);
+        await flush();
+        expect(scrollsOf('9')).toHaveLength(2);
+        expect(scrollsOf('9')[1].arg).toEqual({ behavior: 'auto', block: 'nearest' });
+      });
+
+      it('during a switch whose answer includes the post: scrolled back to where the server put it', async () => {
+        await loaded(null, LIST);
+        await press('Newest');
+        layout();
+        await post(mine());
+        expect(order()).toEqual(['9', '4', '5', '6', '7']);
+        answer(lists[1], 200, [...LIST, mine()]);
+        await flush();
+        expect(order()).toEqual(['4', '5', '6', '7', '9']);
+        expect(scrollsOf('9')).toHaveLength(2);
+      });
+
+      it('a post that stays fully on screen is not scrolled again', async () => {
+        start();
+        answer(me[0], 200, { email: null });
+        await flush();
+        layout();
+        await post(mine());
+        answer(lists[0], 200, []);
+        await flush();
+        expect(scrollsOf('9')).toHaveLength(1);
+      });
+
+      it('a post the visitor scrolled away from before the answer does not pull the page back', async () => {
+        start();
+        answer(me[0], 200, { email: null });
+        await flush();
+        layout();
+        await post(mine());
+        layout(-2000);
+        answer(lists[0], 200, LIST);
+        await flush();
+        expect(scrollsOf('9')).toHaveLength(1);
+      });
+    });
+
     it('a failed post shows no live message and scrolls nothing; the next success sets it again', async () => {
       await loaded(null, LIST);
       await post({}, 500);
