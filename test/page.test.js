@@ -2343,6 +2343,19 @@ describe('account bar', () => {
     expect(visible('account-privacy')).toBe(true);
   });
 
+  it('has a footer Changelog link that opens in a new tab, next to an unchanged Privacy link', async () => {
+    await start();
+    const links = [...doc.querySelectorAll('footer a')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/privacy', '/changelog']);
+    expect(links[1].textContent).toBe('Changelog');
+    expect(links[1].getAttribute('target')).toBe('_blank');
+    expect(links[1].getAttribute('rel')).toBe('noopener');
+    expect(links[1].getAttribute('aria-describedby')).toBe('new-tab-note');
+    expect(links[0].textContent).toBe('Privacy');
+    expect(links[0].getAttribute('target')).toBe('_blank');
+    expect($('new-tab-note').textContent).toBe('Opens in a new tab');
+  });
+
   it('has a footer Privacy link and no email or password in the idea form', async () => {
     await start();
     expect(doc.querySelector('footer a[href="/privacy"]').textContent).toBe('Privacy');
