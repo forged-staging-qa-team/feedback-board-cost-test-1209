@@ -396,6 +396,66 @@ describe('with an Auth0 setting missing', () => {
   }
 });
 
+describe('an Auth0 session after the settings are removed', () => {
+  // Signs the linked admin in through the configured app, then returns the
+  // session cookie and an idea id for the admin actions.
+  async function adminSession() {
+    await signUp(ada);
+    setAdmin(db, ada.email, ADA_SUB);
+    db.prepare('DELETE FROM sessions').run();
+    const idea = await post('/api/ideas', { title: 'Dark mode', description: 'Please' });
+    const { state, loginCookie, code } = await login();
+    const res = await callback({ code, state }, [loginCookie]);
+    expect(res.status).toBe(303);
+    return { cookie: pair(cookieNamed(res, 'session')), ideaId: idea.body.id };
+  }
+
+  async function expectNoAdmin(cookie, ideaId) {
+    expect((await request(app).get('/api/me').set('Cookie', cookie)).body).toEqual({ email: ada.email, admin: false });
+    const page = await request(app).get('/admin').set('Cookie', cookie);
+    expect(page.status).toBe(403);
+    expect(page.text).not.toContain('<h1>Admin</h1>');
+    expect((await request(app).get('/api/admin/history').set('Cookie', cookie)).status).toBe(403);
+    expect((await post(`/api/admin/ideas/${ideaId}/status`, { status: 'planned', note: '' }, cookie)).status).toBe(403);
+    const other = await post('/api/ideas', { title: 'Other', description: 'x' });
+    expect((await post(`/api/admin/ideas/${other.body.id}/merge`, { into: ideaId }, cookie)).status).toBe(403);
+    expect(db.prepare("SELECT status FROM ideas WHERE id = ?").get(ideaId).status).toBe('under_review');
+    expect(db.prepare('SELECT merged_into FROM ideas WHERE id = ?').get(other.body.id).merged_into).toBeNull();
+    // Still signed in as a voter.
+    expect((await post(`/api/ideas/${ideaId}/vote`, {}, cookie)).body).toEqual({ votes: 1, voted: true });
+  }
+
+  for (const name of Object.keys(ENV)) {
+    it(`loses admin rights without ${name}`, async () => {
+      const { cookie, ideaId } = await adminSession();
+      const env = { ...ENV };
+      delete env[name];
+      app = makeApp(env);
+      await expectNoAdmin(cookie, ideaId);
+    });
+  }
+
+  it('loses admin rights with no Auth0 settings at all, or an unusable one', async () => {
+    const { cookie, ideaId } = await adminSession();
+    app = makeApp({});
+    await expectNoAdmin(cookie, ideaId);
+    app = makeApp({ ...ENV, AUTH0_DOMAIN: '   ' });
+    await expectNoAdmin(cookie, ideaId);
+    app = makeApp({ ...ENV, AUTH0_CALLBACK_URL: 'not a url' });
+    expect((await request(app).get('/api/me').set('Cookie', cookie)).body.admin).toBe(false);
+  });
+
+  it('gets admin rights back once the settings return', async () => {
+    const { cookie, ideaId } = await adminSession();
+    app = makeApp({});
+    expect((await request(app).get('/api/me').set('Cookie', cookie)).body.admin).toBe(false);
+    app = makeApp(ENV);
+    expect((await request(app).get('/api/me').set('Cookie', cookie)).body).toEqual({ email: ada.email, admin: true });
+    expect((await request(app).get('/admin').set('Cookie', cookie)).status).toBe(200);
+    expect((await post(`/api/admin/ideas/${ideaId}/status`, { status: 'planned', note: '' }, cookie)).status).toBe(200);
+  });
+});
+
 describe('password sessions', () => {
   it('a password session from before stays voter-only after an Auth0 sign-in elsewhere', async () => {
     const pwCookie = await signUp(ada);
