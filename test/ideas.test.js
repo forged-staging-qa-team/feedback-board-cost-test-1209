@@ -327,3 +327,16 @@ describe('GET /api/ideas', () => {
     expect(res.body.error).toBeDefined();
   });
 });
+
+describe('merged ideas', () => {
+  it('are never listed, in any sort order', async () => {
+    const a = (await post({ title: 'A', description: 'd' })).body.id;
+    const b = (await post({ title: 'B', description: 'd' })).body.id;
+    db.prepare('UPDATE ideas SET merged_into = ? WHERE id = ?').run(b, a);
+    for (const q of ['', '?sort=votes', '?sort=new']) {
+      const res = await request(app).get(`/api/ideas${q}`);
+      expect(res.body.map((i) => i.id)).toEqual([b]);
+    }
+    expect(rows().find((r) => r.id === a).merged_into).toBe(b);
+  });
+});

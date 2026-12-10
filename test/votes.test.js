@@ -171,3 +171,20 @@ describe('ideas stay as posted', () => {
     expect(stored).toEqual([{ title: 'Idea', description: 'desc' }]);
   });
 });
+
+describe('merged ideas', () => {
+  it('answer 404 to vote and unvote and change no vote row', async () => {
+    const cookie = await signUp('m@example.com');
+    const a = (await postIdea('A')).body.id;
+    const b = (await postIdea('B')).body.id;
+    await vote(a, cookie);
+    db.prepare('UPDATE ideas SET merged_into = ? WHERE id = ?').run(b, a);
+    const before = voteRows();
+    for (const method of ['post', 'delete']) {
+      const res = await vote(a, cookie, method);
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBeDefined();
+    }
+    expect(voteRows()).toEqual(before);
+  });
+});

@@ -277,3 +277,23 @@ describe('moving admin to another account', () => {
     expect((await request(t).get('/api/secret').set('Cookie', b)).status).toBe(200);
   });
 });
+
+describe('merged ideas on the admin page', () => {
+  it('leave the Ideas list but stay in History with their title', async () => {
+    await post('/api/signup', ada);
+    setAdmin(db, ada.email);
+    const cookie = pair(await post('/api/signin', ada));
+    const a = (await post('/api/ideas', { title: 'Gone dup', description: 'd' })).body.id;
+    const b = (await post('/api/ideas', { title: 'Kept one', description: 'd' })).body.id;
+    const s = await own(request(app).post(`/api/admin/ideas/${a}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
+    expect(s.status).toBe(200);
+    db.prepare('UPDATE ideas SET merged_into = ? WHERE id = ?').run(b, a);
+    const html = (await request(app).get('/admin').set('Cookie', cookie)).text;
+    const doc = new JSDOM(html).window.document;
+    const text = doc.body.textContent;
+    expect(text).toContain('Kept one');
+    expect(text).toContain('Gone dup');
+    expect(html.split('Gone dup').length - 1).toBe(1);
+    expect(html.split('Kept one').length - 1).toBeGreaterThanOrEqual(1);
+  });
+});
