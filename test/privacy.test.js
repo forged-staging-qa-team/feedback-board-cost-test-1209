@@ -175,6 +175,18 @@ describe('GET /privacy', () => {
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}|\d+\/\d+\/\d+/);
   });
 
+  it('describes statuses, public notes and the admin-only change record', async () => {
+    const { text } = await get(noEmail);
+    expect(text).toContain('every idea shows a status and may show a public note written by the admin');
+    expect(text).toContain('holds no account, email address or network address, and only the admin can see it');
+    expect(text).toContain('kept as long as the ideas are; the app never deletes ideas');
+    expect(text).not.toMatch(/merge|changelog/i);
+  });
+
+  it('shows the build date in the real settings', () => {
+    expect(realSettings.lastUpdated).toBe('2026-12-10');
+  });
+
   it('leaves out Last updated when the date is not valid', async () => {
     const { text } = await get({ ...noEmail, lastUpdated: '2026-13-40' });
     expect(text).not.toContain('Last updated');
