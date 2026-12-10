@@ -283,15 +283,25 @@ function isBefore(sort, a, b) {
   return a.id > b.id;
 }
 
-// Places an item before the first card it sorts ahead of, so a new card lands
-// next to the cards the visitor sees and no other card moves. Votes count as
-// each card currently shows them.
+// Places an item right after the last card that sorts ahead of it, so a new
+// card lands next to the cards the visitor sees and no other card moves.
+// Votes count as each card currently shows them. Votes never reorder the
+// list, so the cards may no longer be in vote order: searching from the end
+// keeps the item behind every card that sorts ahead of it, wherever it is.
 function insertInOrder(doc, list, item, sort) {
   const key = sortKey(doc, item);
   // An item without a readable date goes to the top, as a fresh post would.
   if (key.time === -Infinity) return list.prepend(item);
-  const next = [...list.children].find((other) => isBefore(sort, key, sortKey(doc, other)));
-  list.insertBefore(item, next ?? null);
+  const others = [...list.children].filter((other) => other !== item);
+  const ahead = others.findLastIndex((other) => isBefore(sort, sortKey(doc, other), key));
+  list.insertBefore(item, ahead === -1 ? (others[0] ?? null) : others[ahead].nextSibling);
+}
+
+// How the page scrolls to a card: smoothly unless the visitor asked for
+// reduced motion.
+function scrollToCard(doc, card) {
+  const reduced = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  card.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
 }
 
 function refreshIdeaSection(doc) {
@@ -369,6 +379,12 @@ function loadList(doc, sort) {
     // one that was already scrolled away does not pull the page to it.
     const focused = list.contains(doc.activeElement) ? doc.activeElement : null;
     const wasOnScreen = focused ? onScreen(doc, focused, false) : false;
+    // The latest idea posted while this load was out was scrolled to when it
+    // was posted; if it is still on screen, it stays in view wherever the
+    // answer puts it. One the visitor scrolled away from is left alone.
+    const posted = voting.lastPosted && current.includes(voting.lastPosted) && !before.has(voting.lastPosted)
+      ? voting.lastPosted : null;
+    const postedOnScreen = posted ? onScreen(doc, posted, false) : false;
     const kept = new Set();
     const shown = ideas.map((idea) => {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
@@ -386,6 +402,8 @@ function loadList(doc, sort) {
       if (doc.activeElement === focused && wasOnScreen && !onScreen(doc, focused, true)) {
         focused.scrollIntoView?.({ block: 'nearest' });
       }
+    } else if (posted && postedOnScreen && list.contains(posted) && !onScreen(doc, posted, true)) {
+      scrollToCard(doc, posted);
     }
     finish('ready');
   })();
@@ -474,8 +492,8 @@ export function initIdeaForm(doc, fetchImpl) {
       insertInOrder(doc, list, card, votingFor(doc).sort);
       refreshIdeaSection(doc);
     }
-    const reduced = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-    card.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    votingFor(doc).lastPosted = card;
+    scrollToCard(doc, card);
     announce.textContent = POSTED_MESSAGE;
   }
 
@@ -513,6 +531,13 @@ export function initIdeaForm(doc, fetchImpl) {
     // Fields the visitor changed while the request was pending hold a new
     // draft: the response must neither clear them nor mark them invalid.
     const unchanged = () => parts.filter((p) => p.input.value === values[p.name]);
+    // Disabling the focused button makes browsers drop focus to the page.
+    // It goes back to the button once the post settles, so a keyboard
+    // visitor stays in the form, unless focus has gone anywhere else since.
+    const hadButtonFocus = doc.activeElement === button;
+    let focusMoved = false;
+    const onFocusIn = (e) => { if (e.target !== button) focusMoved = true; };
+    doc.addEventListener('focusin', onFocusIn);
     button.disabled = true;
     button.textContent = 'Posting…';
     try {
@@ -551,8 +576,11 @@ export function initIdeaForm(doc, fetchImpl) {
     } catch {
       setStatus(GENERIC_ERROR);
     } finally {
+      doc.removeEventListener('focusin', onFocusIn);
       button.disabled = false;
       button.textContent = 'Post idea';
+      const dropped = !doc.activeElement || doc.activeElement === doc.body;
+      if (hadButtonFocus && !focusMoved && dropped) button.focus({ preventScroll: true });
     }
   });
 }

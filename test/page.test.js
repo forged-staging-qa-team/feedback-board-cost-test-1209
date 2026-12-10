@@ -1538,6 +1538,68 @@ describe('sort switch', () => {
       expect(order()).toEqual(['4', '5', '6', '9', '7']);
     });
 
+    // Finding 1: votes never reorder the list, so after vote changes the cards
+    // can be out of vote order; the post still lands after every card that
+    // shows votes, and no other card moves.
+    describe('when vote changes left the cards out of vote order', () => {
+      // 1 (5 votes, oldest), 2 (1 vote, mine), 3 (0 votes, newest of the three).
+      const VOTED = [
+        idea(1, 'One', { votes: 5, created_at: '2020-01-01T00:00:00.000Z' }),
+        idea(2, 'Two', { votes: 1, voted: true, created_at: '2020-01-02T00:00:00.000Z' }),
+        idea(3, 'Three', { created_at: '2020-01-03T00:00:00.000Z' }),
+      ];
+      const click = async (id, result) => {
+        voteButton(id).click();
+        await flush();
+        answer(votes[votes.length - 1], 200, result);
+        await flush();
+      };
+
+      it('a post lands after a later card that gained votes, not before it', async () => {
+        await loaded('me@example.com', VOTED);
+        await click(2, { votes: 0, voted: false });
+        await click(3, { votes: 1, voted: true });
+        expect(order()).toEqual(['1', '2', '3']);
+        const others = [...$('ideas-list').children];
+        await post(mine(4, '2026-01-01T00:00:00.000Z'));
+        expect(order()).toEqual(['1', '2', '3', '4']);
+        expect([...$('ideas-list').children].filter((li) => li.dataset.id !== '4')).toEqual(others);
+      });
+
+      it('a post lands after a later card that gained votes even with older 0-vote cards after it', async () => {
+        await loaded('me@example.com', [...VOTED, idea(5, 'Five', { created_at: '2019-01-01T00:00:00.000Z' })]);
+        await click(2, { votes: 0, voted: false });
+        await click(3, { votes: 1, voted: true });
+        await post(mine(4, '2026-01-01T00:00:00.000Z'));
+        expect(order()).toEqual(['1', '2', '3', '4', '5']);
+      });
+
+      it('a post older than every card lands at the end', async () => {
+        await loaded('me@example.com', VOTED);
+        await click(2, { votes: 0, voted: false });
+        await click(3, { votes: 1, voted: true });
+        await post(mine(4, '2010-01-01T00:00:00.000Z'));
+        expect(order()).toEqual(['1', '2', '3', '4']);
+      });
+
+      it('a card that lost its votes does not hold the post back when nothing after it has votes', async () => {
+        await loaded('me@example.com', [...VOTED, idea(5, 'Five', { created_at: '2019-01-01T00:00:00.000Z' })]);
+        await click(2, { votes: 0, voted: false });
+        await post(mine(4, '2026-01-01T00:00:00.000Z'));
+        expect(order()).toEqual(['1', '4', '2', '3', '5']);
+      });
+
+      it('under Newest the post still lands at the top', async () => {
+        await loaded('me@example.com', VOTED);
+        await press('Newest');
+        answer(lists[lists.length - 1], 200, [VOTED[2], VOTED[1], VOTED[0]]);
+        await flush();
+        await click(1, { votes: 6, voted: true });
+        await post(mine(4, '2026-01-01T00:00:00.000Z'));
+        expect(order()).toEqual(['4', '3', '2', '1']);
+      });
+    });
+
     it('under Newest the post lands at the top and no other card moves', async () => {
       await loaded(null, LIST);
       await press('Newest');
@@ -1612,6 +1674,62 @@ describe('sort switch', () => {
       answer(posts[0], 201, mine());
       await flush();
       expect(doc.activeElement).toBe($('description'));
+    });
+
+    // Finding 2: disabling the focused Post idea button drops focus to the
+    // page in browsers (jsdom does not, so the test blurs it the same way).
+    describe('posting from the focused Post idea button', () => {
+      const sendFromButton = async () => {
+        if (!scrolls) stubScroll();
+        type('title', 'Mine');
+        type('description', 'd');
+        $('submit').focus();
+        $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+        // jsdom does not blur a disabled button: drop focus as Chromium does.
+        expect($('submit').disabled).toBe(true);
+        $('submit').disabled = false;
+        $('submit').blur();
+        $('submit').disabled = true;
+        expect(doc.activeElement === doc.body).toBe(true);
+        await flush();
+      };
+
+      it('a successful post gives focus back to the button', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        answer(posts[0], 201, mine());
+        await flush();
+        expect(doc.activeElement).toBe($('submit'));
+        expect($('form-announce').textContent).toBe('Idea posted.');
+      });
+
+      it('a failed post gives focus back to the button too', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        answer(posts[0], 500, {});
+        await flush();
+        expect(doc.activeElement).toBe($('submit'));
+        expect($('form-announce').textContent).toBe('');
+      });
+
+      it('focus the visitor moved elsewhere while posting is left there', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        $('title').focus();
+        answer(posts[0], 201, mine());
+        await flush();
+        expect(doc.activeElement).toBe($('title'));
+      });
+
+      it('focus the visitor moved out of the form and back to the page is not pulled back', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        option('Newest').focus();
+        option('Newest').blur();
+        answer(posts[0], 201, mine());
+        await flush();
+        expect(doc.activeElement === doc.body).toBe(true);
+      });
     });
 
     // Finding 3: a post made while a load is out is scrolled to at once; when
