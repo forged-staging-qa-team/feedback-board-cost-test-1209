@@ -208,23 +208,68 @@ describe('session method and admin rights', () => {
   it('gives admin rights only to an auth0 session of the linked admin account', () => {
     const { db, userId } = dbWithUser();
     const password = createSession(db, userId, 'password').token;
-    const auth0 = createSession(db, userId, 'auth0').token;
+    const auth0 = createSession(db, userId, 'auth0', new Date(), 'auth0|1').token;
     // Not admin yet: neither session is.
     expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, false]);
     // Admin flag without an Auth0 link: still no rights.
     db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(userId);
     expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, false]);
-    // An empty link does not count.
-    db.prepare("UPDATE users SET auth0_sub = '' WHERE id = ?").run(userId);
-    expect(adminIs(db, userId, auth0)).toBe(false);
     // Linked admin: only the auth0 session.
     db.prepare("UPDATE users SET auth0_sub = 'auth0|1' WHERE id = ?").run(userId);
     expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, true]);
-    // Link cleared or admin removed: lost on the next read.
+    // Admin removed: lost on the next read.
+    db.prepare('UPDATE users SET is_admin = 0 WHERE id = ?').run(userId);
+    expect(adminIs(db, userId, auth0)).toBe(false);
+    db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(userId);
+    expect(adminIs(db, userId, auth0)).toBe(true);
+    // Link cleared: lost on the next read.
     db.prepare('UPDATE users SET auth0_sub = NULL WHERE id = ?').run(userId);
     expect(adminIs(db, userId, auth0)).toBe(false);
-    db.prepare("UPDATE users SET auth0_sub = 'auth0|1', is_admin = 0 WHERE id = ?").run(userId);
-    expect(adminIs(db, userId, auth0)).toBe(false);
+  });
+
+  it('an empty Auth0 link never counts', () => {
+    const { db, userId } = dbWithUser();
+    db.prepare("UPDATE users SET is_admin = 1, auth0_sub = '' WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, createSession(db, userId, 'auth0').token)).toBe(false);
+  });
+
+  it('binds an auth0 session to the Auth0 user id it started as: no rights for another id, none after any link change', () => {
+    const { db, userId } = dbWithUser();
+    const { lastInsertRowid } = db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('b@example.com', 'h', 'now')").run();
+    const bobId = Number(lastInsertRowid);
+    db.prepare("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|old' WHERE id = ?").run(userId);
+    const old = createSession(db, userId, 'auth0').token; // bound to the current link
+    const otherId = createSession(db, userId, 'auth0', new Date(), 'auth0|other').token;
+    expect([adminIs(db, userId, old), adminIs(db, userId, otherId)]).toEqual([true, false]);
+    // Same link set again: nothing changes.
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|old' WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, old)).toBe(true);
+    // Relinked to a new id: the old identity's session loses rights; a new session as the new id has them.
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|new' WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, old)).toBe(false);
+    const fresh = createSession(db, userId, 'auth0', new Date(), 'auth0|new').token;
+    expect(adminIs(db, userId, fresh)).toBe(true);
+    // Linked back to the old id: the old session stays without rights for good.
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|old' WHERE id = ?").run(userId);
+    expect([adminIs(db, userId, old), adminIs(db, userId, fresh)]).toEqual([false, false]);
+    // Transfer away and back: a session made before the transfer never regains rights.
+    const beforeTransfer = createSession(db, userId, 'auth0').token;
+    expect(adminIs(db, userId, beforeTransfer)).toBe(true);
+    db.prepare('UPDATE users SET is_admin = 0, auth0_sub = NULL WHERE id = ?').run(userId);
+    db.prepare("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|b' WHERE id = ?").run(bobId);
+    db.prepare('UPDATE users SET is_admin = 0, auth0_sub = NULL WHERE id = ?').run(bobId);
+    db.prepare("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|old' WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, beforeTransfer)).toBe(false);
+    // Unbound sessions still sign their person in, as a voter.
+    expect(getSessionUser(db, beforeTransfer)).toEqual({ id: userId, email: 'a@example.com', isAdmin: false });
+    // A session started after the transfer back works.
+    expect(adminIs(db, userId, createSession(db, userId, 'auth0').token)).toBe(true);
+  });
+
+  it('refuses an Auth0 user id on a password session', () => {
+    const { db, userId } = dbWithUser();
+    expect(() => createSession(db, userId, 'password', new Date(), 'auth0|1')).toThrow(TypeError);
+    expect(() => createSession(db, userId, 'auth0', new Date(), '')).toThrow(TypeError);
   });
 });
 

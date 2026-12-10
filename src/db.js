@@ -76,22 +76,23 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'method')) {
     db.exec("ALTER TABLE sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'auth0'))");
   }
-  // Idempotent upgrade: the Auth0 user id an 'auth0' session was started with.
-  // Admin rights need it to equal the account's current users.auth0_sub, so a
-  // session never outlives a change of the account's Auth0 link. NULL for
-  // password sessions, old rows and unbound (revoked) Auth0 sessions.
+  // Idempotent upgrade: the Auth0 user id an 'auth0' session signed in as.
+  // Admin rights need it to equal the account's current users.auth0_sub. NULL
+  // for password sessions, old rows and unbound (revoked) Auth0 sessions.
   if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'auth0_sub')) {
     db.exec('ALTER TABLE sessions ADD COLUMN auth0_sub TEXT');
   }
-  // Any change to an account's Auth0 link (relink, clear, transfer away and back,
-  // by set-admin or by hand) unbinds that account's Auth0 sessions for good: they
-  // stay signed in as voters but never give admin rights again.
+  // Any change to an account's Auth0 link (relink, clear, transfer away, by
+  // set-admin or by hand) unbinds that account's Auth0 sessions of any other
+  // identity for good: they stay signed in as voters but never give admin
+  // rights again, even if that old link is restored later.
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS users_auth0_sub_unbinds_sessions
     AFTER UPDATE OF auth0_sub ON users
     WHEN OLD.auth0_sub IS NOT NEW.auth0_sub
     BEGIN
-      UPDATE sessions SET auth0_sub = NULL WHERE user_id = NEW.id AND auth0_sub IS NOT NULL;
+      UPDATE sessions SET auth0_sub = NULL
+      WHERE user_id = NEW.id AND auth0_sub IS NOT NULL AND auth0_sub IS NOT NEW.auth0_sub;
     END;
   `);
   // Short-lived Auth0 login transactions. The key is the SHA-256 hash of a random

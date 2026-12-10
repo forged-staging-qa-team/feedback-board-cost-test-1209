@@ -678,12 +678,12 @@ describe('History after the admin is linked to an Auth0 user id', () => {
     const app = createApp({ db });
     const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
     const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
-    const signUp = async (email) => {
+    const signUp = async (email, sub) => {
       await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
-      return auth0Cookie(db, email);
+      return auth0Cookie(db, email, sub);
     };
-    const adaCookie = await signUp('ada@example.com');
-    const bobCookie = await signUp('bob@example.com');
+    const adaCookie = await signUp('ada@example.com', 'auth0|ada1');
+    const bobCookie = await signUp('bob@example.com', 'auth0|bob1');
     const save = (cookie, status) => own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status, note: '' });
     const bys = async (cookie) => {
       const res = await request(app).get('/admin').set('Cookie', cookie);

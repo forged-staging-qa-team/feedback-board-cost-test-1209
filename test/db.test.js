@@ -224,7 +224,7 @@ describe('admin flag', () => {
     first.close();
     const db = openDatabase(f);
     expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
-    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' }]);
+    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
       { user_id: 2, idea_id: 1, created_at: '2024-01-06' },
@@ -258,7 +258,7 @@ describe('admin flag', () => {
     first.close();
     for (let k = 0; k < 2; k++) {
       const db = openDatabase(f);
-      expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' }]);
+      expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null }]);
       db.close();
     }
   });
@@ -384,8 +384,8 @@ describe('admin flag', () => {
       { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
     ];
     const sessions = [
-      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password' },
-      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05', method: 'password' },
+      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null },
+      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05', method: 'password', auth0_sub: null },
     ];
     const votes = [
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
