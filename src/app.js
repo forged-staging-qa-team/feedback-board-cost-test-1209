@@ -291,9 +291,23 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
       if (ideaId === null || !Number.isSafeInteger(ideaId) || !findIdea.get(ideaId)) {
         return res.status(404).json({ error: 'That idea does not exist.' });
       }
-      if (add) insertVote.run(req.user.id, ideaId, new Date().toISOString());
-      else deleteVote.run(req.user.id, ideaId);
-      const state = voteState.get(ideaId, ideaId, req.user.id);
+      // A merge on another connection may commit after the check above, so the
+      // check is made again under the write lock, together with the write: a
+      // vote is either saved before a merge (and moved by it) or refused.
+      let state = null;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (findIdea.get(ideaId)) {
+          if (add) insertVote.run(req.user.id, ideaId, new Date().toISOString());
+          else deleteVote.run(req.user.id, ideaId);
+          state = voteState.get(ideaId, ideaId, req.user.id);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      if (!state) return res.status(404).json({ error: 'That idea does not exist.' });
       res.set('Cache-Control', 'no-store').json({ votes: Number(state.votes), voted: state.voted === 1 });
     } catch (err) {
       next(err);
@@ -341,8 +355,8 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   });
 
   // Merge a duplicate (:id) into a kept idea ({ into }). Same guard chain as
-  // the status route, never counted by the attempt limit. The existence and
-  // merged checks, the vote move and the history insert share one
+  // the status route, never counted by the attempt limit. The existence,
+  // self-merge and merged checks (in that order), the vote move and the history insert share one
   // transaction, so racing merges cannot both succeed or form a chain. The
   // answer carries no voter ids or emails.
   const positiveId = (value) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null);
@@ -352,7 +366,6 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
       const dupId = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
       const keptId = positiveId(req.body?.into);
       if (dupId === null || !Number.isSafeInteger(dupId) || keptId === null) return res.status(404).json({ error: 'That idea does not exist.' });
-      if (dupId === keptId) return res.status(400).json({ error: 'An idea cannot be merged into itself.' });
 
       let refusal = null;
       let votes = 0;
@@ -361,6 +374,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
         const dup = findMergeIdea.get(dupId);
         const kept = findMergeIdea.get(keptId);
         if (!dup || !kept) refusal = [404, 'That idea does not exist.'];
+        else if (dupId === keptId) refusal = [400, 'An idea cannot be merged into itself.'];
         else if (dup.merged_into !== null) refusal = [409, 'That idea was already merged.'];
         else if (kept.merged_into !== null) refusal = [409, 'Pick an idea that has not been merged.'];
         else {
