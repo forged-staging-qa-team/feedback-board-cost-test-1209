@@ -34,6 +34,30 @@ describe('readEmailSettings', () => {
     expect(r.warning).toContain('invalid: POSTMARK_FROM_EMAIL');
     expect(r.warning).not.toContain('sekret-tok');
   });
+  it('rejects a token with an embedded CR, LF or NUL and names it without values', () => {
+    for (const token of ['abc\ndef', 'abc\rdef', 'abc\0def', 'abc\r\ndef']) {
+      const r = readEmailSettings({ ...ok, POSTMARK_SERVER_TOKEN: token });
+      expect(r.on).toBe(false);
+      expect(r.settings).toBe(null);
+      expect(r.warning).toContain('invalid: POSTMARK_SERVER_TOKEN');
+      expect(r.warning).not.toContain('missing');
+      expect(r.warning).not.toContain('abc');
+      expect(r.warning).not.toContain('def');
+    }
+  });
+  it('still names other missing or invalid settings next to a malformed token', () => {
+    const r = readEmailSettings({ POSTMARK_SERVER_TOKEN: 'abc\ndef', POSTMARK_FROM_EMAIL: 'bad' });
+    expect(r.on).toBe(false);
+    expect(r.warning).toContain('missing: PUBLIC_BASE_URL');
+    expect(r.warning).toContain('invalid: POSTMARK_SERVER_TOKEN, POSTMARK_FROM_EMAIL');
+    expect(r.warning).not.toContain('abc');
+    expect(r.warning).not.toContain('bad');
+  });
+  it('trims surrounding newlines on a token and accepts it', () => {
+    const r = readEmailSettings({ ...ok, POSTMARK_SERVER_TOKEN: '\ntok\r\n' });
+    expect(r.on).toBe(true);
+    expect(r.settings.token).toBe('tok');
+  });
   it('rejects a base URL whose query or fragment would stop the Admin link working', () => {
     for (const base of [
       'https://x.com/?tenant=1',
