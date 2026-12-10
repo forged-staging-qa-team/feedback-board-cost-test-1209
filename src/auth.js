@@ -210,10 +210,14 @@ export function clearLoginCookie(env = process.env) {
 }
 
 // Sets req.user to the signed-in { id, email, isAdmin }, or null when signed out.
-export function attachUser(db) {
+// `adminEnabled` is asked on every request: when it answers false (the app's
+// Auth0 settings are missing), every session is a voter, so an Auth0 session
+// made while the settings were there gives no admin rights without them.
+export function attachUser(db, { adminEnabled = () => true } = {}) {
   return (req, res, next) => {
     try {
-      req.user = getSessionUser(db, readSessionCookie(req.headers.cookie));
+      const user = getSessionUser(db, readSessionCookie(req.headers.cookie));
+      req.user = user && user.isAdmin && !adminEnabled() ? { ...user, isAdmin: false } : user;
       next();
     } catch (err) {
       next(err);

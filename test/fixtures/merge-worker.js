@@ -8,11 +8,12 @@ import { workerData } from 'node:worker_threads';
 import request from 'supertest';
 import { openDatabase } from '../../src/db.js';
 import { createApp } from '../../src/app.js';
+import { testAuth0 } from '../helpers/auth0-session.js';
 
 const { file, shared, dup, kept, cookie } = workerData;
 const state = new Int32Array(shared);
 const db = openDatabase(file);
-const app = createApp({ db });
+const app = createApp({ db, auth0: testAuth0() });
 Atomics.store(state, 0, 1);
 Atomics.notify(state, 0);
 Atomics.wait(state, 1, 0);

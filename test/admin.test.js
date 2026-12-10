@@ -6,12 +6,12 @@ import { createApp } from '../src/app.js';
 import { attachUser, requireAdmin } from '../src/auth.js';
 import { setAdmin } from '../scripts/set-admin.js';
 import { JSDOM } from 'jsdom';
-import { auth0Cookie } from './helpers/auth0-session.js';
+import { auth0Cookie, testAuth0 } from './helpers/auth0-session.js';
 
 let db, app;
 beforeEach(() => {
   db = openDatabase(':memory:');
-  app = createApp({ db });
+  app = createApp({ db, auth0: testAuth0() });
 });
 
 const own = (req) => req.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
