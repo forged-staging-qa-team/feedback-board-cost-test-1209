@@ -2640,6 +2640,6 @@ describe('account bar', () => {
     const agent = request.agent(app);
     const res = await agent.post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1').send({ email: 'z@example.com', password: 'longenough1' });
     expect(res.status).toBe(201);
-    expect((await agent.get('/api/me')).body).toEqual({ email: 'z@example.com' });
+    expect((await agent.get('/api/me')).body).toEqual({ email: 'z@example.com', admin: false });
   });
 });
