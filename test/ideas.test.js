@@ -13,7 +13,7 @@ beforeEach(() => {
 const rows = () => db.prepare('SELECT * FROM ideas ORDER BY id').all();
 const post = (body) => request(app).post('/api/ideas').send(body);
 // Columns POST /api/ideas does not name; the schema defaults fill them in.
-const NEW_IDEA_DEFAULTS = { status: 'under_review', note: '', done_at: null };
+const NEW_IDEA_DEFAULTS = { status: 'under_review', note: '', done_at: null, merged_into: null };
 
 describe('validateIdea', () => {
   it('exports the caps', () => {
@@ -92,7 +92,7 @@ describe('POST /api/ideas', () => {
     expect(res.status).toBe(201);
     expect(res.body.name).toBeUndefined();
     expect(res.body.id).not.toBe(99);
-    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'done_at', 'id', 'note', 'status', 'title']);
+    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'done_at', 'id', 'merged_into', 'note', 'status', 'title']);
     expect(rows()[0]).toMatchObject(NEW_IDEA_DEFAULTS);
     expect(JSON.stringify(rows())).not.toContain('Ann');
   });
