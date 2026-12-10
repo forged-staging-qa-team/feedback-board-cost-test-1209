@@ -34,4 +34,44 @@ describe('readEmailSettings', () => {
     expect(r.warning).toContain('invalid: POSTMARK_FROM_EMAIL');
     expect(r.warning).not.toContain('sekret-tok');
   });
+  it('rejects a base URL whose query or fragment would stop the Admin link working', () => {
+    for (const base of [
+      'https://x.com/?tenant=1',
+      'https://x.com/#section',
+      'https://x.com?tenant=1',
+      'https://x.com#section',
+      'https://x.com/app?x=1#y',
+      'https://x.com/?',
+      'https://x.com/#',
+      'https://x.com?',
+      'https://x.com#',
+    ]) {
+      const r = readEmailSettings({ ...ok, PUBLIC_BASE_URL: base });
+      expect(r.on, base).toBe(false);
+      expect(r.settings, base).toBe(null);
+      expect(r.warning, base).toContain('invalid: PUBLIC_BASE_URL');
+      expect(r.warning, base).not.toContain('tenant');
+    }
+  });
+  it('builds a link base that reaches /admin for valid base URLs', () => {
+    const cases = {
+      'https://x.com': 'https://x.com',
+      'https://x.com/': 'https://x.com',
+      'https://x.com//': 'https://x.com',
+      'http://x.com:8080/': 'http://x.com:8080',
+      'https://x.com/app': 'https://x.com/app',
+      'https://x.com/app/': 'https://x.com/app',
+      'HTTPS://X.COM/app/': 'https://x.com/app',
+      'https://x.com\\app\\': 'https://x.com/app',
+    };
+    for (const [base, expected] of Object.entries(cases)) {
+      const r = readEmailSettings({ ...ok, PUBLIC_BASE_URL: base });
+      expect(r.on, base).toBe(true);
+      expect(r.settings.baseUrl, base).toBe(expected);
+      const link = new URL(`${r.settings.baseUrl}/admin#idea-7`);
+      expect(link.pathname, base).toBe(expected.replace(/^https?:\/\/[^/]+/i, '') + '/admin');
+      expect(link.search, base).toBe('');
+      expect(link.hash, base).toBe('#idea-7');
+    }
+  });
 });
