@@ -133,14 +133,14 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   const listSelect = `SELECT id, title, description, created_at, status, note,
             (SELECT COUNT(*) FROM votes WHERE votes.idea_id = ideas.id) AS votes,
             EXISTS (SELECT 1 FROM votes WHERE votes.idea_id = ideas.id AND votes.user_id = ?) AS voted
-       FROM ideas ORDER BY `;
+       FROM ideas WHERE merged_into IS NULL ORDER BY `;
   // Two fixed statements; the sort parameter only picks between them.
   const listIdeasBy = {
     votes: db?.prepare(`${listSelect}votes DESC, created_at DESC, id DESC`),
     new: db?.prepare(`${listSelect}created_at DESC, id DESC`),
   };
-  const findIdea = db?.prepare('SELECT id FROM ideas WHERE id = ?');
-  const findIdeaStatus = db?.prepare('SELECT id, status, note, done_at FROM ideas WHERE id = ?');
+  const findIdea = db?.prepare('SELECT id FROM ideas WHERE id = ? AND merged_into IS NULL');
+  const findIdeaStatus = db?.prepare('SELECT id, status, note, done_at FROM ideas WHERE id = ? AND merged_into IS NULL');
   const updateIdeaStatus = db?.prepare('UPDATE ideas SET status = ?, note = ?, done_at = ? WHERE id = ?');
   const insertStatusHistory = db?.prepare(
     `INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at)
@@ -151,7 +151,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
        FROM idea_history h JOIN ideas i ON i.id = h.idea_id
       ORDER BY h.created_at DESC, h.id DESC`,
   );
-  const listAdminIdeas = db?.prepare('SELECT id, title, status, note FROM ideas ORDER BY created_at DESC, id DESC');
+  const listAdminIdeas = db?.prepare('SELECT id, title, status, note FROM ideas WHERE merged_into IS NULL ORDER BY created_at DESC, id DESC');
   const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
   const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
   const voteState = db?.prepare(
