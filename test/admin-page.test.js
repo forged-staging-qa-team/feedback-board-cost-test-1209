@@ -596,3 +596,76 @@ describe('merge styles', () => {
     expect(win.getComputedStyle(region).visibility).not.toBe('hidden');
   });
 });
+
+// Sign-up accepts emails that look like HTML (finding 1). Whoever is admin,
+// their email must show in History as text and never create elements, both as
+// rendered by the server and after the script refreshes the history.
+describe('changer emails that look like HTML', () => {
+  const emails = [
+    '<script>alert(1)</script>@evil.com',
+    '<img/src=x/onerror=alert(1)>@x.co',
+    '"><svg/onload=alert(1)>@x.io',
+    'a@<b>x.<i>y',
+    '&lt;b&gt;x&amp;@x.io', // already-escaped text stays as typed, not decoded
+    'plain.admin@example.com', // an ordinary email still shows as is
+  ];
+  const elementsMadeByEmail = (root) => root.querySelectorAll('#history-list script, #history-list img, #history-list svg, #history-list b, #history-list i');
+
+  // Signs the email up for real, makes it admin, saves one status change
+  // through the API and returns the page /admin renders for it.
+  async function adminWith(email) {
+    const db = openDatabase(':memory:');
+    const app = createApp({ db });
+    const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
+    const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
+    const up = await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
+    expect(up.status).toBe(201);
+    setAdmin(db, email);
+    const cookie = up.headers['set-cookie'][0].split(';')[0];
+    const saved = await own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
+    expect(saved.status).toBe(200);
+    const res = await request(app).get('/admin').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    return { res, ideaId, cookie, app, own };
+  }
+
+  for (const email of emails) {
+    it(`shows ${email} as text in the History the server renders`, async () => {
+      const { res } = await adminWith(email);
+      const d = new JSDOM(res.text).window.document;
+      const by = d.querySelectorAll('#history-list .history-by');
+      expect(by).toHaveLength(1);
+      expect(by[0].textContent).toBe(`Changed by ${email}`);
+      expect(by[0].children).toHaveLength(0);
+      expect(elementsMadeByEmail(d)).toHaveLength(0);
+      if (email !== 'plain.admin@example.com') expect(res.text).not.toContain(email);
+    });
+
+    it(`shows ${email} as text in the History refreshed after a save`, async () => {
+      const { res, ideaId, app, cookie } = await adminWith(email);
+      doc = new JSDOM(res.text).window.document;
+      // The refresh answers with what the real history route returns.
+      const history = await request(app).get('/api/admin/history').set('Cookie', cookie);
+      expect(history.body[0].changed_by_email).toBe(email);
+      fetchMock = vi.fn((url, init) => (init?.method === 'POST'
+        ? reply(200, { id: ideaId, status: 'in_progress', note: '', changed: true })
+        : reply(200, [{ ...history.body[0], id: 99, from_status: 'planned', to_status: 'in_progress' }, ...history.body])));
+      initAdminPage(doc, fetchMock);
+      doc.getElementById(`status-${ideaId}`).value = 'in_progress';
+      doc.querySelector('form').dispatchEvent(new doc.defaultView.Event('submit', { bubbles: true, cancelable: true }));
+      await tick();
+      await tick();
+      await tick();
+      expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/admin/history');
+      const items = doc.querySelectorAll('#history-list li');
+      expect(items).toHaveLength(2);
+      expect(items[0].querySelector('.history-change').textContent).toBe('Planned to In progress');
+      for (const item of items) {
+        const by = item.querySelector('.history-by');
+        expect(by.textContent).toBe(`Changed by ${email}`);
+        expect(by.children).toHaveLength(0);
+      }
+      expect(elementsMadeByEmail(doc)).toHaveLength(0);
+    });
+  }
+});
