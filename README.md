@@ -49,3 +49,5 @@ npm run set-admin -- person@example.com
 ```
 
 It uses the same database as the app (`DATABASE_PATH`), matches the email in any letter case, and prints which account is now admin. With no email, or an email that has no account, it prints an error, exits with a non-zero code and changes nothing (the current admin stays admin). Only one account is admin at a time: running it for another email moves admin to that account. Admin can never be claimed through sign-up; accounts created there are never admin, and the command never creates an account or asks for a password.
+
+The admin opens `/admin` (the Admin link on the Ideas page). It lists every idea with a status choice, a public note field (200 characters) and a Save button, and a History section with every recorded status or note change, newest first. The page is rendered on the server only for the admin (others get 401 or 403 and no admin content); `public/admin.js` sends each save to `POST /api/admin/ideas/:id/status` and reloads the history from `GET /api/admin/history`.

@@ -126,7 +126,7 @@ describe('GET /admin', () => {
     expect(res.text).toContain('<title>Admin</title>');
     expect(res.text).toContain('<h1>Admin</h1>');
     expect(res.text).toContain('<link rel="stylesheet" href="/styles.css">');
-    expect(res.text).toContain('<a href="/">');
+    expect(res.text).toContain('href="/">Back to Ideas</a>');
     expect(res.text).toContain('site-footer');
   });
 
