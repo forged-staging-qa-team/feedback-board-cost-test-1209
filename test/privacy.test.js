@@ -177,10 +177,34 @@ describe('GET /privacy', () => {
 
   it('describes statuses, public notes and the admin-only change record', async () => {
     const { text } = await get(noEmail);
-    expect(text).toContain('every idea shows a status and may show a public note written by the admin');
-    expect(text).toContain('holds no account, email address or network address, and only the admin can see it');
-    expect(text).toContain('kept as long as the ideas are; the app never deletes ideas');
+    const collect = text.split('<h2>What we collect</h2>')[1].split('<h2>')[0];
+    expect(collect).toContain('Each idea has a status and may have a note written by the admin.');
+    expect(collect).toContain('Both are public, like the idea itself: the app sends them with each idea to anyone who loads the list of ideas.');
+    const why = text.split('<h2>Why we collect it</h2>')[1].split('<h2>')[0];
+    expect(why).toContain('The status and note let the admin say where each idea stands.');
+    expect(collect).toContain("a private record of each change to an idea's status or note (the idea, the status and note before and after, and the time)");
+    expect(collect).toContain('That record has no separate field for an account, an email address or a network address, and only the admin can see it.');
+    // A note is free text, so the page must not claim the note or the record
+    // can never identify someone.
+    expect(collect).toContain('A note is free text the admin writes, so it can name or describe a person, and the record keeps each wording it had.');
+    const keep = text.split('<h2>How long we keep it</h2>')[1].split('<h2>')[0];
+    expect(keep).toContain('The private record of status and note changes is kept as long as the ideas are; the app never deletes ideas.');
     expect(text).not.toMatch(/merge|changelog/i);
+  });
+
+  it('claims no display, field or subject the code does not have for statuses and notes', async () => {
+    for (const settings of [noEmail, withEmail]) {
+      const { text } = await get(settings);
+      // The Ideas page does not draw statuses or notes yet (public/app.js).
+      expect(text).not.toMatch(/shows? (a|its|the) status|may show a (public )?note|badge/i);
+      // The record has no account or address column, but its note text can
+      // still identify someone, so no blanket claim about its contents.
+      expect(text).not.toMatch(/holds no account|holds no email|not about you|None of this is collected from you/i);
+      expect(text).not.toMatch(/cannot identify|does not identify/i);
+      // The text that must stay true still does.
+      expect(text).toMatch(/only the admin can see it/);
+      expect(text).toMatch(/kept as long as the ideas are/);
+    }
   });
 
   it('shows the build date in the real settings', () => {
