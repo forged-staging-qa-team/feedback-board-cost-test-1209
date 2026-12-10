@@ -161,3 +161,33 @@ button.secondary:disabled { color: var(--accent-text); }
   font-size: 0.9375rem;
   color: var(--muted);
 }
+
+/* Admin page: one card per idea with its status form, and the history list. */
+.admin-list { list-style: none; margin: 0; padding: 0; }
+.admin-list > li {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.admin-list h3 { margin: 0 0 var(--space-1); font-size: 1.125rem; }
+.admin-current { margin: 0 0 var(--space-3); }
+.admin-form .field { margin-bottom: var(--space-3); }
+.admin-saved { margin: var(--space-2) 0 0; }
+.admin-form .error { margin-top: var(--space-2); }
+select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-2) 0.75rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+}
+select[aria-invalid="true"] { border-color: var(--danger); }
+.history-title, .history-change, .admin-list .posted { display: block; }
+.history-line { display: block; }
+.admin-list .posted { margin-top: var(--space-1); font-size: 0.875rem; color: var(--muted); }
