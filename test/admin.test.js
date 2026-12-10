@@ -198,6 +198,39 @@ describe('GET /admin content', () => {
     expect(d.querySelector('a[href="/"]').textContent).toBe('Back to Ideas');
   });
 
+  it('gives each idea a labeled merge choice of the other ideas, escaped, and a Merge… button', async () => {
+    const a = addIdea('First <b>idea</b>');
+    const b = addIdea('Second', '2025-12-10T12:01:00.000Z');
+    const c = addIdea('Third', '2025-12-10T12:02:00.000Z');
+    const { a: cookie } = await twoAccounts();
+    setAdmin(db, ada.email);
+    const d = new JSDOM((await asCookie('/admin', cookie)).text).window.document;
+    for (const id of [a, b, c]) {
+      const select = d.getElementById(`merge-into-${id}`);
+      expect(d.querySelector(`label[for="merge-into-${id}"]`).textContent).toBe('Merge this idea into');
+      expect(select.options[0].value).toBe('');
+      expect(select.options[0].textContent).toBe('Choose the idea to keep');
+      expect(select.options[0].selected).toBe(true);
+      const expected = { [a]: 'First <b>idea</b>', [b]: 'Second', [c]: 'Third' };
+      const others = [c, b, a].filter((o) => o !== id); // page order: newest first
+      expect([...select.options].slice(1).map((o) => [o.value, o.textContent])).toEqual(others.map((o) => [String(o), expected[o]]));
+      expect(select.getAttribute('aria-describedby')).toBe(`merge-error-${id}`);
+      expect(d.getElementById(`merge-open-${id}`).textContent).toBe('Merge\u2026');
+      expect(d.getElementById(`merge-open-${id}`).type).toBe('button');
+      expect(d.getElementById(`merge-confirm-${id}`).hidden).toBe(true);
+    }
+    expect(d.querySelector('b')).toBeNull();
+  });
+
+  it('disables the merge choice when there is no other idea', async () => {
+    const only = addIdea('Only one');
+    const { a: cookie } = await twoAccounts();
+    setAdmin(db, ada.email);
+    const d = new JSDOM((await asCookie('/admin', cookie)).text).window.document;
+    expect(d.getElementById(`merge-into-${only}`).disabled).toBe(true);
+    expect(d.getElementById(`merge-open-${only}`).disabled).toBe(true);
+  });
+
   it('escapes titles, notes and history values so HTML shows as text', async () => {
     const id = addIdea('<img src=x onerror=alert(1)>');
     const bad = '<script>alert(2)</script>"&';
