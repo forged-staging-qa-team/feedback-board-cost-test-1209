@@ -11,5 +11,5 @@ export default {
   // Date the privacy page was last reviewed against the code, as YYYY-MM-DD.
   // Shown month first, such as "Dec 9, 2026". Update it when the page or what
   // the app collects changes.
-  lastUpdated: '2026-12-09',
+  lastUpdated: '2026-12-10',
 };

@@ -52,6 +52,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li><strong>A sign-in cookie</strong>, when you sign in. It holds a random token; we keep only a hash of the token, with the time your sign-in started and when it expires.</li>
       <li><strong>Your network address</strong>, when you sign up or sign in. The app records sign-up and sign-in attempts per address, in its memory only, to limit repeated attempts. It is never written to disk.</li>
       <li><strong>The ideas people post</strong>: the title, the description and the time posted. Posting an idea asks for no name or email, and the app does not link an idea to an account. Whatever you write in the title or description is shown to everyone, so leave out anything that identifies you.</li>
+      <li><strong>Each idea's status and optional note</strong>: every idea shows a status and may show a public note written by the admin, which is shown to everyone. The app also keeps a private record of changes to an idea's status or note (the idea, the values before and after, and the time). That record holds no account, email address or network address, and only the admin can see it. None of this is collected from you.</li>
     </ul>`);
 
   sections.push(`
@@ -61,6 +62,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
       <li>The time your account was created is stored as part of your account record. The app makes no other use of it today.</li>
       <li>The sign-in cookie keeps you signed in as you move around the page.</li>
       <li>Your network address is used only to limit repeated sign-up and sign-in attempts.</li>
+      <li>The status, note and record of changes exist so the admin can run the list. They are not about you.</li>
       <li>Ideas are collected to show them on the page for everyone to read.</li>
     </ul>`);
 
@@ -73,7 +75,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
     <ul>
       <li>Your sign-in ends when you sign out, or after 30 days.</li>
       <li>Each sign-up or sign-in attempt the limit records, with your network address, is forgotten 15 minutes after it was made. Your network address is forgotten with its last recorded attempt. Attempts the limit itself refuses, and attempts from a new address while the limit is already tracking as many addresses as it can, are not recorded at all. Once an attempt is recorded, it stays recorded even if the app then turns it down, for example for a wrong password. Recorded attempts are kept only in memory and are lost when the app restarts.</li>
-      <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them.</li>
+      <li>Accounts (email address, hashed password and creation time) and ideas are kept until you ask us to delete them. The private record of status and note changes is kept as long as the ideas are; the app never deletes ideas.</li>
     </ul>`);
 
   sections.push(`
