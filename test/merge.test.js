@@ -133,6 +133,28 @@ describe('POST /api/admin/ideas/:id/merge', () => {
     expect(snapshot()).toBe(before);
   });
 
+  it('checks that both ideas exist before refusing a merge into itself', async () => {
+    const dup = await postIdea('Dup');
+    const kept = await postIdea('Kept');
+    const merged = await postIdea('Merged');
+    await vote(dup, other);
+    await merge(merged, { into: kept });
+    const snapshot = () => JSON.stringify([votes(), ideas(), history()]);
+    const before = snapshot();
+    for (const unknown of [999, kept + 100, 9007199254740991]) {
+      const res = await merge(String(unknown), { into: unknown });
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'That idea does not exist.' });
+    }
+    for (const id of [dup, kept, merged]) {
+      const res = await merge(id, { into: id });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'An idea cannot be merged into itself.' });
+    }
+    expect(snapshot()).toBe(before);
+    expect((await merge(dup, { into: kept })).status).toBe(200);
+  });
+
   it('is not counted by the sign-in attempt limit', async () => {
     const dup = await postIdea('Dup');
     const kept = await postIdea('Kept');
