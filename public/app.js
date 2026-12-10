@@ -425,6 +425,9 @@ function loadList(doc, sort) {
     for (const item of current) {
       if (!kept.has(item) && !before.has(item)) insertInOrder(doc, list, item, sort);
     }
+    // The count and messages above the list settle before any scroll is
+    // aimed, so the change from "Loading ideas…" cannot move its target.
+    finish('ready');
     // The running scroll heads for where the post was, not where it is now:
     // stop it, even when the post is on screen at its new place.
     if (scrolling) stopScroll(doc);
@@ -436,7 +439,6 @@ function loadList(doc, sort) {
     } else if (posted && postedOnScreen && list.contains(posted) && !onScreen(doc, posted, true)) {
       scrollToCard(doc, posted);
     }
-    finish('ready');
   })();
 }
 
@@ -514,8 +516,8 @@ export function initIdeaForm(doc, fetchImpl) {
     status.hidden = !message;
   }
 
-  // Places the new card by the pressed sort, scrolls it into view (smoothly
-  // unless the visitor asked for reduced motion) and says so. Focus stays put.
+  // Places the new card by the pressed sort and says so. Focus stays put.
+  // Returns the card; the caller scrolls to it once the form has settled.
   function addIdea(idea) {
     let card = idea.id == null ? null : [...list.children].find((li) => li.dataset.id === String(idea.id));
     if (!card) {
@@ -524,8 +526,8 @@ export function initIdeaForm(doc, fetchImpl) {
       refreshIdeaSection(doc);
     }
     votingFor(doc).lastPosted = card;
-    scrollToCard(doc, card);
     announce.textContent = POSTED_MESSAGE;
+    return card;
   }
 
   // The page refuses whatever its counter shows as over the limit, even when
@@ -573,6 +575,7 @@ export function initIdeaForm(doc, fetchImpl) {
     }
     button.disabled = true;
     button.textContent = 'Posting…';
+    let posted = null;
     try {
       const response = await fetchImpl('/api/ideas', {
         method: 'POST',
@@ -586,7 +589,7 @@ export function initIdeaForm(doc, fetchImpl) {
           updateCounter(part);
           setError(part, undefined);
         }
-        addIdea(idea);
+        posted = addIdea(idea);
       } else if (response.status === 400) {
         const body = await response.json().catch(() => ({}));
         const serverErrors = body && typeof body.errors === 'object' && body.errors ? body.errors : {};
@@ -616,6 +619,11 @@ export function initIdeaForm(doc, fetchImpl) {
         form.removeAttribute('tabindex');
       }
     }
+    // The scroll is aimed only now, after the live message and the button
+    // label above the list have changed: a change there after the scroll is
+    // aimed would push the card off its target (smoothly unless the visitor
+    // asked for reduced motion).
+    if (posted) scrollToCard(doc, posted);
   });
 }
 
