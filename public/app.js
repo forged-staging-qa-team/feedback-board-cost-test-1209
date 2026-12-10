@@ -49,7 +49,7 @@ const votingByDoc = new WeakMap();
 
 function votingFor(doc) {
   if (!votingByDoc.has(doc)) {
-    votingByDoc.set(doc, { states: new Map(), epoch: 0, seq: 0, loadToken: 0, sort: 'votes', fetchImpl: null, started: false, listStarted: false });
+    votingByDoc.set(doc, { states: new Map(), statuses: new Map(), epoch: 0, seq: 0, loadToken: 0, sort: 'votes', fetchImpl: null, started: false, listStarted: false });
   }
   return votingByDoc.get(doc);
 }
@@ -112,6 +112,22 @@ function paintStatus(card, idea) {
     holder.append(noteEl);
   }
   noteEl.textContent = note;
+}
+
+// Status and note follow the send order of the answers that carry them (list
+// loads, sign-in refreshes, a post's answer at send order 0), by idea id and
+// apart from vote state: whichever answer was sent last wins, whatever order
+// the answers arrive in, and a vote out on a card never holds them back.
+// Returns what the card should show.
+function statusFor(doc, idea, seq) {
+  const { statuses } = votingFor(doc);
+  const shown = { status: idea.status, note: idea.note, seq };
+  if (idea.id == null) return shown;
+  const key = String(idea.id);
+  const known = statuses.get(key);
+  if (known && known.seq >= seq) return known;
+  statuses.set(key, shown);
+  return shown;
 }
 
 function repaint(doc, id) {
@@ -178,8 +194,9 @@ async function refreshVotes(doc) {
     if (!idea || typeof idea !== 'object' || idea.id == null) continue;
     const state = applySnapshot(doc, idea, snapshot);
     const card = cardFor(doc, String(idea.id));
+    const shown = statusFor(doc, idea, snapshot.seq);
     if (card) {
-      paintStatus(card, idea);
+      paintStatus(card, shown);
       paintVote(card, state);
     }
   }
@@ -219,7 +236,7 @@ function renderIdea(doc, idea, snapshot = { epoch: votingFor(doc).epoch, seq: 0 
   alert.hidden = true;
   row.append(votes, button);
   item.append(row, alert);
-  paintStatus(item, idea);
+  paintStatus(item, statusFor(doc, idea, snapshot.seq));
   paintVote(item, applySnapshot(doc, idea, snapshot));
   return item;
 }
@@ -455,7 +472,7 @@ function loadList(doc, sort) {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
       if (!existing) return renderIdea(doc, idea, snapshot);
       kept.add(existing);
-      paintStatus(existing, idea);
+      paintStatus(existing, statusFor(doc, idea, snapshot.seq));
       paintVote(existing, applySnapshot(doc, idea, snapshot));
       return existing;
     });
