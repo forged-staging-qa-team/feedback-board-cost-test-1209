@@ -4,6 +4,7 @@
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openDatabase } from '../src/db.js';
+import { loadLocalEnv } from '../src/env.js';
 
 const USAGE = 'Usage: npm run set-admin -- <email> <auth0-user-id>';
 
@@ -55,6 +56,8 @@ export function runCli(db, argv, { log = console.log, error = console.error } = 
 }
 
 function main() {
+  // Same settings as the app, so DATABASE_PATH in a local .env is used too.
+  loadLocalEnv();
   const db = openDatabase();
   try {
     process.exitCode = runCli(db, process.argv.slice(2));
