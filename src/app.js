@@ -151,6 +151,7 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
        FROM idea_history h JOIN ideas i ON i.id = h.idea_id
       ORDER BY h.created_at DESC, h.id DESC`,
   );
+  const listAdminIdeas = db?.prepare('SELECT id, title, status, note FROM ideas ORDER BY created_at DESC, id DESC');
   const insertVote = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) VALUES (?, ?, ?)');
   const deleteVote = db?.prepare('DELETE FROM votes WHERE user_id = ? AND idea_id = ?');
   const voteState = db?.prepare(
@@ -353,12 +354,17 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
   });
 
   // Admin page, also before the static files. attachUser only runs on /api, so
-  // it runs here too. The controls of later features go inside renderAdminPage.
-  app.get('/admin', db ? attachUser(db) : [], (req, res) => {
+  // it runs here too. The page lists every idea and the whole history, so only
+  // the admin's branch reads them.
+  app.get('/admin', db ? attachUser(db) : [], (req, res, next) => {
     res.set('Cache-Control', 'no-store').type('html');
     if (!req.user) return res.status(401).send(renderAdminDenied(401));
     if (!req.user.isAdmin) return res.status(403).send(renderAdminDenied(403));
-    res.send(renderAdminPage());
+    try {
+      res.send(renderAdminPage({ ideas: listAdminIdeas.all(), history: listHistory.all() }));
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.use(express.static(publicDir));
