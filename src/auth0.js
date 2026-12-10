@@ -133,8 +133,11 @@ export function createAuth0({
           redirect_uri: c.callbackUrl,
         }).toString(),
         signal: controller.signal,
+        // Never follow a redirect: a 307/308 would re-send the client secret
+        // and code to wherever the Location header points.
+        redirect: 'error',
       });
-      if (response.status !== 200) throw new Error('status');
+      if (!response || response.status !== 200 || response.redirected === true) throw new Error('status');
       const body = await response.json();
       if (!body || typeof body.id_token !== 'string' || !body.id_token) throw new Error('no id_token');
       return body.id_token;
