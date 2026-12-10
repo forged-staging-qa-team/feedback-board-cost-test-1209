@@ -22,8 +22,12 @@ export function historyDateLabel(createdAt, { utc = false, now = new Date() } = 
 const shownNote = (note) => (note ? `\u201C${note}\u201D` : 'no note');
 
 // The change in plain words, one line per thing that changed.
-// "Under review to Planned", "Note changed from no note to “Shipped”".
+// "Under review to Planned", "Note changed from no note to “Shipped”",
+// "Merged into “Dark mode”" (the kept idea's current title).
 export function describeChange(entry) {
+  if (entry.kind === 'merge') {
+    return [entry.into_idea_title == null ? 'Merged into another idea' : `Merged into \u201C${entry.into_idea_title}\u201D`];
+  }
   if (entry.kind !== 'status') return ['Changed'];
   const lines = [];
   if (entry.from_status !== entry.to_status) lines.push(`${statusLabel(entry.from_status)} to ${statusLabel(entry.to_status)}`);
