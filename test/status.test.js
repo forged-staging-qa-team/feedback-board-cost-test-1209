@@ -187,8 +187,9 @@ describe('GET /api/admin/history', () => {
       [b, 'Beta', 'status', 'under_review', 'done', '', 'Shipped'],
       [a, 'Alpha', 'status', 'under_review', 'planned', '', ''],
     ]);
-    expect(Object.keys(res.body[0]).sort()).toEqual(['created_at', 'from_note', 'from_status', 'id', 'idea_id', 'idea_title', 'kind', 'to_note', 'to_status']);
+    expect(Object.keys(res.body[0]).sort()).toEqual(['created_at', 'from_note', 'from_status', 'id', 'idea_id', 'idea_title', 'into_idea_id', 'into_idea_title', 'kind', 'to_note', 'to_status']);
 
+    expect(res.body[0]).toMatchObject({ into_idea_id: null, into_idea_title: null });
     for (const url of ['/api/ideas', '/api/ideas?sort=new', '/api/me']) {
       expect(JSON.stringify((await request(app).get(url).set('Cookie', admin)).body)).not.toMatch(/from_status|idea_history/);
     }
