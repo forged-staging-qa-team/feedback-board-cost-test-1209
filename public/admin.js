@@ -6,6 +6,7 @@ import { describeChange, historyDateLabel } from './admin-history.js';
 
 export const SAVING_LABEL = 'Saving\u2026';
 export const SAVED_MESSAGE = 'Saved.';
+export const SAVED_EARLIER_MESSAGE = 'Saved what you sent. Your newer changes are not saved yet.';
 export const SESSION_ENDED_MESSAGE = 'Your admin session ended. Sign in again, then save.';
 export const SAVE_FAILED_MESSAGE = "Couldn't save. Please try again.";
 export const HISTORY_FAILED_MESSAGE = "Couldn't refresh the history. Reload the page to see it.";
@@ -97,17 +98,30 @@ export function initAdminPage(doc, fetchImpl) {
     historyEmpty.hidden = entries.length > 0;
   }
 
+  // Refreshes can overlap (saves on two ideas). Each is numbered when sent,
+  // and only an answer newer than the snapshot on screen is shown, so a late
+  // older answer never replaces a newer one. The error shows while the newest
+  // failed refresh is newer than the snapshot on screen.
+  let historySent = 0;
+  let historyShown = 0;
+  let historyFailed = 0;
+  const showHistoryError = () => setText(historyError, historyFailed > historyShown ? HISTORY_FAILED_MESSAGE : '');
+
   async function refreshHistory() {
+    const seq = ++historySent;
     try {
       const response = await fetchImpl('/api/admin/history');
       if (response.status !== 200) throw new Error('history');
       const entries = await response.json();
       if (!Array.isArray(entries)) throw new Error('history');
-      renderHistory(entries);
-      setText(historyError, '');
+      if (seq > historyShown) {
+        renderHistory(entries);
+        historyShown = seq;
+      }
     } catch {
-      setText(historyError, HISTORY_FAILED_MESSAGE);
+      historyFailed = Math.max(historyFailed, seq);
     }
+    showHistoryError();
   }
 
   async function save(form) {
@@ -150,12 +164,15 @@ export function initAdminPage(doc, fetchImpl) {
       }
       if (response.status === 200 && body && typeof body.status === 'string') {
         paintBadge(p, body.status);
-        // Show the saved (trimmed) note unless the admin has typed on since.
-        if (p.note.value === note && typeof body.note === 'string') {
+        // Only confirm without a caveat when the fields still hold exactly
+        // what was sent; edits made while the save was out are kept as typed
+        // and called out as not saved yet.
+        const unchanged = p.select.value === status && p.note.value === note;
+        if (unchanged && typeof body.note === 'string') {
           p.note.value = body.note;
           updateCounter(p);
         }
-        p.saved.textContent = SAVED_MESSAGE;
+        p.saved.textContent = unchanged ? SAVED_MESSAGE : SAVED_EARLIER_MESSAGE;
         await refreshHistory();
       } else if (response.status === 400 && body?.errors && (body.errors.status || body.errors.note)) {
         setFieldError(p.select, p.statusError, body.errors.status ?? '');
@@ -176,7 +193,7 @@ export function initAdminPage(doc, fetchImpl) {
     event.preventDefault();
     save(event.target);
   });
-  list.addEventListener('input', (event) => {
+  const onEdit = (event) => {
     const form = event.target.closest?.('form');
     if (!form) return;
     const p = parts(form);
@@ -187,6 +204,12 @@ export function initAdminPage(doc, fetchImpl) {
     } else if (event.target === p.select && !p.statusError.hidden) {
       setFieldError(p.select, p.statusError, '');
     }
+  };
+  // A select fires change (and input in current browsers); listen to both.
+  // A textarea's change only fires on blur, after its input events.
+  list.addEventListener('input', onEdit);
+  list.addEventListener('change', (event) => {
+    if (event.target.tagName === 'SELECT') onEdit(event);
   });
 
   // The server wrote its dates in UTC; show them in this browser's time zone.
