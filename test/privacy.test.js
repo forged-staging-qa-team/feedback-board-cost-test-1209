@@ -189,7 +189,10 @@ describe('GET /privacy', () => {
     expect(collect).toContain('A note is free text the admin writes, so it can name or describe a person, and the record keeps each wording it had.');
     const keep = text.split('<h2>How long we keep it</h2>')[1].split('<h2>')[0];
     expect(keep).toContain('The private record of status and note changes is kept as long as the ideas are; the app never deletes ideas.');
-    expect(text).not.toMatch(/merge|changelog/i);
+    expect(text).not.toMatch(/changelog/i);
+    expect(text).toMatch(/admin can merge a duplicate idea into another one/);
+    expect(text).toMatch(/no longer shown to anyone, but it is kept/);
+    expect(text).toMatch(/notes each merge: which idea was merged into which, and when/);
   });
 
   it('claims no display, field or subject the code does not have for statuses and notes', async () => {
