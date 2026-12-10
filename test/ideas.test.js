@@ -12,6 +12,8 @@ beforeEach(() => {
 });
 const rows = () => db.prepare('SELECT * FROM ideas ORDER BY id').all();
 const post = (body) => request(app).post('/api/ideas').send(body);
+// Columns POST /api/ideas does not name; the schema defaults fill them in.
+const NEW_IDEA_DEFAULTS = { status: 'under_review', note: '', done_at: null };
 
 describe('validateIdea', () => {
   it('exports the caps', () => {
@@ -41,7 +43,7 @@ describe('POST /api/ideas', () => {
     const t = Date.parse(res.body.created_at);
     expect(t).toBeGreaterThanOrEqual(before);
     expect(t).toBeLessThanOrEqual(Date.now());
-    expect(rows()).toEqual([{ id: res.body.id, title: 'Dark mode', description: 'Please add it.', created_at: res.body.created_at }]);
+    expect(rows()).toEqual([{ id: res.body.id, title: 'Dark mode', description: 'Please add it.', created_at: res.body.created_at, ...NEW_IDEA_DEFAULTS }]);
   });
 
   it('accepts exactly 100 and 500 characters', async () => {
@@ -90,7 +92,8 @@ describe('POST /api/ideas', () => {
     expect(res.status).toBe(201);
     expect(res.body.name).toBeUndefined();
     expect(res.body.id).not.toBe(99);
-    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'id', 'title']);
+    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'done_at', 'id', 'note', 'status', 'title']);
+    expect(rows()[0]).toMatchObject(NEW_IDEA_DEFAULTS);
     expect(JSON.stringify(rows())).not.toContain('Ann');
   });
 
@@ -266,7 +269,7 @@ describe('edit and delete', () => {
       expect([404, 405]).toContain(res.status);
     }
     const { votes, voted, ...stored } = idea;
-    expect(rows()).toEqual([stored]);
+    expect(rows()).toEqual([{ ...stored, ...NEW_IDEA_DEFAULTS }]);
   });
 });
 
