@@ -2782,3 +2782,188 @@ describe('admin link in the account bar', () => {
     expect(shown()).toBe(false);
   });
 });
+
+describe('status badge and note on cards', () => {
+  const win = () => doc.defaultView;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const idea = (id, title, extra = {}) => ({ id, title, description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes: 0, voted: false, status: 'under_review', note: '', ...extra });
+  const card = (id) => $('ideas-list').querySelector(`li[data-id="${id}"]`);
+  const badge = (id) => card(id).querySelector('.status-badge')?.textContent;
+  const noteOf = (id) => card(id).querySelector('.status-note');
+  const answer = (call, status, body) => call.resolve({ status, json: () => Promise.resolve(body) });
+  const listUrls = () => fetchMock.mock.calls.filter(([url, init]) => url.startsWith('/api/ideas') && !init).map(([url]) => url);
+  let lists, votes, posts, me;
+
+  function start() {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    lists = [];
+    votes = [];
+    posts = [];
+    me = [];
+    const held = (queue, url, init) => new Promise((resolve, reject) => queue.push({ url, init, resolve, reject }));
+    fetchMock = vi.fn((url, init) => {
+      if (url === '/api/me') return held(me, url, init);
+      if (url === '/api/ideas' && init?.method === 'POST') return held(posts, url, init);
+      if (url.startsWith('/api/ideas') && !init) return held(lists, url, init);
+      if (/\/vote$/.test(url)) return held(votes, url, init);
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    initIdeaList(doc, fetchMock);
+    initAccountBar(doc, fetchMock);
+  }
+  async function loaded(items, email = null) {
+    start();
+    answer(me[0], 200, { email });
+    await flush();
+    answer(lists[0], 200, items);
+    await flush();
+    if (email) {
+      answer(lists[1], 200, items);
+      await flush();
+    }
+  }
+  const press = async (label) => {
+    [...$('sort-switch').querySelectorAll('button')].find((b) => b.textContent === label)
+      .dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }));
+    await flush();
+  };
+
+  it('shows each status label and the note as text, and no note element for an empty note', async () => {
+    await loaded([
+      idea(1, 'A', { status: 'under_review' }),
+      idea(2, 'B', { status: 'planned', note: 'Next quarter' }),
+      idea(3, 'C', { status: 'in_progress', note: 'Started' }),
+      idea(4, 'D', { status: 'done', note: 'Shipped' }),
+      idea(5, 'E', { status: 'done', note: '' }),
+    ]);
+    expect([1, 2, 3, 4, 5].map(badge)).toEqual(['Under review', 'Planned', 'In progress', 'Done', 'Done']);
+    expect([1, 2, 3, 4, 5].map((id) => noteOf(id)?.textContent ?? null)).toEqual([null, 'Next quarter', 'Started', 'Shipped', null]);
+    // Done ideas stay in the one list.
+    expect($('ideas-list').children).toHaveLength(5);
+    expect($('ideas-count').textContent).toBe('5 ideas');
+    expect(card(1).querySelectorAll('.status-badge')).toHaveLength(1);
+  });
+
+  it('a missing or unknown status shows Under review, and a missing note shows nothing', async () => {
+    const a = idea(1, 'A');
+    delete a.status;
+    delete a.note;
+    await loaded([a, idea(2, 'B', { status: 'bogus', note: null })]);
+    expect([1, 2].map(badge)).toEqual(['Under review', 'Under review']);
+    expect(noteOf(1)).toBeNull();
+    expect(noteOf(2)).toBeNull();
+  });
+
+  it('HTML in a note shows as text', async () => {
+    await loaded([idea(1, 'A', { status: 'planned', note: '<img src=x onerror="alert(1)"><b>hi</b>' })]);
+    expect(noteOf(1).textContent).toBe('<img src=x onerror="alert(1)"><b>hi</b>');
+    expect(card(1).querySelector('img, b')).toBeNull();
+  });
+
+  it('the badge reads as part of the card through its own text', async () => {
+    await loaded([idea(1, 'A', { status: 'planned' })]);
+    expect(card(1).contains(card(1).querySelector('.status-badge'))).toBe(true);
+    expect(card(1).textContent).toContain('Planned');
+  });
+
+  it('a sort switch whose answer changes status and note repaints the kept card, and a vote in flight still lands', async () => {
+    await loaded([idea(1, 'One', { votes: 2, status: 'planned', note: 'Old' }), idea(2, 'Two', { status: 'under_review' })], 'me@example.com');
+    const one = card(1);
+    const two = card(2);
+    card(1).querySelector('button.vote-button').click();
+    await flush();
+    await press('Newest');
+    answer(lists[2], 200, [
+      idea(2, 'Two', { status: 'done', note: 'Shipped <3' }),
+      idea(1, 'One', { votes: 2, status: 'in_progress', note: '' }),
+    ]);
+    await flush();
+    expect(card(1)).toBe(one);
+    expect(card(2)).toBe(two);
+    expect([1, 2].map(badge)).toEqual(['In progress', 'Done']);
+    expect(noteOf(1)).toBeNull();
+    expect(noteOf(2).textContent).toBe('Shipped <3');
+    expect(card(1).querySelectorAll('.status-badge, .status-note')).toHaveLength(1);
+    answer(votes[0], 200, { votes: 3, voted: true });
+    await flush();
+    expect(card(1).querySelector('.votes').textContent).toBe('3 votes');
+    expect(card(1).querySelector('.vote-button').getAttribute('aria-pressed')).toBe('true');
+    expect(badge(1)).toBe('In progress');
+    // A later load puts the note back on the same element.
+    await press('Most votes');
+    answer(lists[3], 200, [idea(1, 'One', { votes: 3, status: 'done', note: 'Back' }), idea(2, 'Two', { status: 'done', note: '' })]);
+    await flush();
+    expect(card(1)).toBe(one);
+    expect([badge(1), noteOf(1).textContent, noteOf(2)]).toEqual(['Done', 'Back', null]);
+  });
+
+  it('the sign-in refresh repaints badge and note in place without adding, removing or reordering cards', async () => {
+    start();
+    answer(me[0], 200, { email: 'me@example.com' });
+    await flush();
+    answer(lists[0], 200, [idea(1, 'One', { votes: 5 }), idea(2, 'Two')]);
+    await flush();
+    const cards = [...$('ideas-list').children];
+    answer(lists[1], 200, [idea(2, 'Two', { status: 'done', note: 'Fixed' }), idea(3, 'Three'), idea(1, 'One', { votes: 5, status: 'planned', note: 'Soon' })]);
+    await flush();
+    expect([...$('ideas-list').children]).toEqual(cards);
+    expect([1, 2].map(badge)).toEqual(['Planned', 'Done']);
+    expect([noteOf(1).textContent, noteOf(2).textContent]).toEqual(['Soon', 'Fixed']);
+    expect(card(3)).toBeNull();
+    expect(listUrls()).toEqual(['/api/ideas?sort=votes', '/api/ideas?sort=votes']);
+  });
+
+  it('a just posted idea shows Under review with no note at once', async () => {
+    await loaded([]);
+    type('title', 'Mine');
+    type('description', 'd');
+    $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    answer(posts[0], 201, idea(9, 'Mine'));
+    await flush();
+    expect(badge(9)).toBe('Under review');
+    expect(noteOf(9)).toBeNull();
+    expect(listUrls()).toEqual(['/api/ideas?sort=votes']);
+  });
+});
+
+describe('status badge styling', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const tokens = Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const [hi, lo] = [lum(tokens[a]), lum(tokens[b])].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const rule = (selector) => css.match(new RegExp(`${selector.replace(/[[\]().]/g, '\\$&')}\\s*\\{([^}]*)\\}`))[1];
+  const pair = (selector, fallbackBg) => {
+    const body = rule(selector);
+    const fg = body.match(/(?<![-\w])color:\s*var\(--([\w-]+)\)/)?.[1];
+    const bg = body.match(/background:\s*var\(--([\w-]+)\)/)?.[1] ?? fallbackBg;
+    return [fg, bg];
+  };
+
+  it.each([
+    ['.status-badge', 'bg', 'text', 'bg'],
+    ['.status-badge[data-status="planned"]', 'bg', 'accent', 'bg'],
+    ['.status-badge[data-status="in_progress"]', 'bg', 'accent-text', 'accent'],
+    ['.status-badge[data-status="done"]', 'bg', 'bg', 'text'],
+  ])('%s keeps 4.5:1 text contrast', (selector, inherited, fgExpected, bgExpected) => {
+    const [fg, bg] = pair(selector, inherited);
+    const textColor = fg ?? pair('.status-badge', inherited)[0];
+    expect([textColor, bg]).toEqual([fgExpected, bgExpected]);
+    expect(ratio(textColor, bg)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('the note text keeps 4.5:1 against the card surface and wraps long words', () => {
+    expect(rule('.ideas .status-note')).toContain('color: var(--muted)');
+    expect(ratio('muted', 'surface')).toBeGreaterThanOrEqual(4.5);
+    expect(rule('.ideas li')).toContain('overflow-wrap: anywhere');
+  });
+});

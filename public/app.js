@@ -1,6 +1,7 @@
 import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } from './validate.js';
 import { validateAccount } from './account-validate.js';
 import { postedLabel, countLabel, votesLabel } from './format.js';
+import { STATUSES, statusLabel } from './status.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
@@ -83,6 +84,36 @@ function paintVote(card, state) {
   alert.hidden = !state.error;
 }
 
+// Draws an idea's status badge and public note into its card, from text only.
+// A missing or unknown status shows Under review; an empty or missing note
+// shows no note element. renderIdea and every reused card go through here.
+function paintStatus(card, idea) {
+  const doc = card.ownerDocument;
+  const known = STATUSES.some((s) => s.value === idea.status);
+  const status = known ? idea.status : 'under_review';
+  const note = typeof idea.note === 'string' ? idea.note.trim() : '';
+  const holder = card.querySelector('.status-info');
+  let badge = holder.querySelector('.status-badge');
+  if (!badge) {
+    badge = doc.createElement('span');
+    badge.className = 'status-badge';
+    holder.prepend(badge);
+  }
+  badge.dataset.status = status;
+  badge.textContent = statusLabel(status);
+  let noteEl = holder.querySelector('.status-note');
+  if (!note) {
+    noteEl?.remove();
+    return;
+  }
+  if (!noteEl) {
+    noteEl = doc.createElement('p');
+    noteEl.className = 'status-note';
+    holder.append(noteEl);
+  }
+  noteEl.textContent = note;
+}
+
 function repaint(doc, id) {
   const card = cardFor(doc, id);
   const state = votingFor(doc).states.get(id);
@@ -147,7 +178,10 @@ async function refreshVotes(doc) {
     if (!idea || typeof idea !== 'object' || idea.id == null) continue;
     const state = applySnapshot(doc, idea, snapshot);
     const card = cardFor(doc, String(idea.id));
-    if (card) paintVote(card, state);
+    if (card) {
+      paintStatus(card, idea);
+      paintVote(card, state);
+    }
   }
 }
 
@@ -159,7 +193,9 @@ function renderIdea(doc, idea, snapshot = { epoch: votingFor(doc).epoch, seq: 0 
   const description = doc.createElement('p');
   title.textContent = idea.title;
   description.textContent = idea.description;
-  item.append(title, description);
+  const info = doc.createElement('div');
+  info.className = 'status-info';
+  item.append(title, info, description);
   if (idea.id != null) item.dataset.id = String(idea.id);
   if (typeof idea.created_at === 'string') item.dataset.createdAt = idea.created_at;
   const label = postedLabel(idea.created_at);
@@ -183,6 +219,7 @@ function renderIdea(doc, idea, snapshot = { epoch: votingFor(doc).epoch, seq: 0 
   alert.hidden = true;
   row.append(votes, button);
   item.append(row, alert);
+  paintStatus(item, idea);
   paintVote(item, applySnapshot(doc, idea, snapshot));
   return item;
 }
@@ -418,6 +455,7 @@ function loadList(doc, sort) {
       const existing = idea.id == null ? null : current.find((li) => li.dataset.id === String(idea.id) && !kept.has(li));
       if (!existing) return renderIdea(doc, idea, snapshot);
       kept.add(existing);
+      paintStatus(existing, idea);
       paintVote(existing, applySnapshot(doc, idea, snapshot));
       return existing;
     });
