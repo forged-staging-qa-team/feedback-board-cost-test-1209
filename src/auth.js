@@ -79,12 +79,16 @@ export const hashToken = (token) => createHash('sha256').update(token).digest('h
 
 const isToken = (token) => typeof token === 'string' && TOKEN_PATTERN.test(token);
 
-export function createSession(db, userId, now = new Date()) {
+export const SESSION_METHODS = ['password', 'auth0'];
+
+// `method` is how the session started: 'password' (default) or 'auth0'.
+export function createSession(db, userId, method = 'password', now = new Date()) {
+  if (!SESSION_METHODS.includes(method)) throw new TypeError('invalid session method');
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
-  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(hashToken(token), userId, createdAt, expiresAt);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method) VALUES (?, ?, ?, ?, ?)').run(hashToken(token), userId, createdAt, expiresAt, method);
   return { token, expiresAt };
 }
 
@@ -94,15 +98,18 @@ export function getSessionUser(db, token, now = new Date()) {
   if (!isToken(token)) return null;
   const tokenHash = hashToken(token);
   const row = db
-    .prepare('SELECT users.id AS id, users.email AS email, users.is_admin AS is_admin, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
+    .prepare('SELECT users.id AS id, users.email AS email, users.is_admin AS is_admin, users.auth0_sub AS auth0_sub, sessions.method AS method, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
     .get(tokenHash);
   if (!row) return null;
   if (row.expires_at <= now.toISOString()) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
     return null;
   }
-  // Admin is read from the users row on every request, never stored in the session.
-  return { id: Number(row.id), email: row.email, isAdmin: Number(row.is_admin) === 1 };
+  // Admin is read from the database on every request, never from the cookie: the
+  // account must be the admin, be linked to an Auth0 user, and this session must
+  // have started with Auth0. A password session is only ever a voter.
+  const isAdmin = Number(row.is_admin) === 1 && typeof row.auth0_sub === 'string' && row.auth0_sub !== '' && row.method === 'auth0';
+  return { id: Number(row.id), email: row.email, isAdmin };
 }
 
 export function deleteSession(db, token) {

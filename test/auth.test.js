@@ -106,7 +106,7 @@ describe('sessions', () => {
 
   it('resolves an expired session to no user and removes it', () => {
     const { db, userId } = dbWithUser();
-    const { token } = createSession(db, userId, new Date(Date.now() - 31 * DAY));
+    const { token } = createSession(db, userId, 'password', new Date(Date.now() - 31 * DAY));
     expect(getSessionUser(db, token)).toBeNull();
     expect(db.prepare('SELECT COUNT(*) c FROM sessions').get().c).toBe(0);
   });
@@ -114,14 +114,14 @@ describe('sessions', () => {
   it('resolves just before expiry and not at expiry', () => {
     const { db, userId } = dbWithUser();
     const start = new Date('2025-01-01T00:00:00.000Z');
-    const { token } = createSession(db, userId, start);
+    const { token } = createSession(db, userId, 'password', start);
     expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY - 1))).toEqual({ id: userId, email: 'a@example.com', isAdmin: false });
     expect(getSessionUser(db, token, new Date(start.getTime() + 30 * DAY))).toBeNull();
   });
 
   it('prunes expired rows when a session is created', () => {
     const { db, userId } = dbWithUser();
-    createSession(db, userId, new Date(Date.now() - 31 * DAY));
+    createSession(db, userId, 'password', new Date(Date.now() - 31 * DAY));
     const { token } = createSession(db, userId);
     expect(db.prepare('SELECT token_hash FROM sessions').all()).toEqual([{ token_hash: hashToken(token) }]);
   });
@@ -194,6 +194,40 @@ describe('session cookie', () => {
   });
 });
 
+describe('session method and admin rights', () => {
+  const adminIs = (db, userId, token) => getSessionUser(db, token).isAdmin;
+
+  it('stores the method, defaulting to password, and refuses an unknown one', () => {
+    const { db, userId } = dbWithUser();
+    createSession(db, userId);
+    createSession(db, userId, 'auth0');
+    expect(db.prepare('SELECT method FROM sessions ORDER BY rowid').all().map((r) => r.method)).toEqual(['password', 'auth0']);
+    expect(() => createSession(db, userId, 'magic')).toThrow(TypeError);
+  });
+
+  it('gives admin rights only to an auth0 session of the linked admin account', () => {
+    const { db, userId } = dbWithUser();
+    const password = createSession(db, userId, 'password').token;
+    const auth0 = createSession(db, userId, 'auth0').token;
+    // Not admin yet: neither session is.
+    expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, false]);
+    // Admin flag without an Auth0 link: still no rights.
+    db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(userId);
+    expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, false]);
+    // An empty link does not count.
+    db.prepare("UPDATE users SET auth0_sub = '' WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, auth0)).toBe(false);
+    // Linked admin: only the auth0 session.
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|1' WHERE id = ?").run(userId);
+    expect([adminIs(db, userId, password), adminIs(db, userId, auth0)]).toEqual([false, true]);
+    // Link cleared or admin removed: lost on the next read.
+    db.prepare('UPDATE users SET auth0_sub = NULL WHERE id = ?').run(userId);
+    expect(adminIs(db, userId, auth0)).toBe(false);
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|1', is_admin = 0 WHERE id = ?").run(userId);
+    expect(adminIs(db, userId, auth0)).toBe(false);
+  });
+});
+
 describe('attachUser', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -214,7 +248,7 @@ describe('attachUser', () => {
 
   it('attaches no user for a missing, malformed, unknown or expired cookie', async () => {
     const { db, userId } = dbWithUser();
-    const expired = createSession(db, userId, new Date(Date.now() - 31 * DAY)).token;
+    const expired = createSession(db, userId, 'password', new Date(Date.now() - 31 * DAY)).token;
     const app = appFor(db);
     for (const cookie of [null, 'session=', 'session=%%%;', `session=${'B'.repeat(43)}`, `session=${expired}`]) {
       const req = request(app).get('/me');

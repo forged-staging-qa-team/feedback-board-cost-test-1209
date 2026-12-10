@@ -6,6 +6,7 @@ import { renderAdminPage } from '../src/admin.js';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
+import { auth0Cookie } from './helpers/auth0-session.js';
 import { initAdminPage } from '../public/admin.js';
 import { historyDateLabel, describeChange } from '../public/admin-history.js';
 
@@ -23,7 +24,8 @@ async function setup(routes) {
   const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
   const up = await own(request(app).post('/api/signup')).send({ email: 'ada@example.com', password: 'correct horse' });
   setAdmin(db, 'ada@example.com', 'auth0|' + 'ada@example.com');
-  const cookie = up.headers['set-cookie'][0].split(';')[0];
+  expect(up.status).toBe(201);
+  const cookie = auth0Cookie(db, 'ada@example.com');
   const res = await request(app).get('/admin').set('Cookie', cookie);
   doc = new JSDOM(res.text).window.document;
   fetchMock = vi.fn((url, init) => routes(url, init));
@@ -621,7 +623,7 @@ describe('changer emails that look like HTML', () => {
     const up = await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
     expect(up.status).toBe(201);
     setAdmin(db, email, 'auth0|' + email);
-    const cookie = up.headers['set-cookie'][0].split(';')[0];
+    const cookie = auth0Cookie(db, email);
     const saved = await own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
     expect(saved.status).toBe(200);
     const res = await request(app).get('/admin').set('Cookie', cookie);
@@ -676,7 +678,10 @@ describe('History after the admin is linked to an Auth0 user id', () => {
     const app = createApp({ db });
     const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
     const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
-    const signUp = async (email) => (await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' })).headers['set-cookie'][0].split(';')[0];
+    const signUp = async (email) => {
+      await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
+      return auth0Cookie(db, email);
+    };
     const adaCookie = await signUp('ada@example.com');
     const bobCookie = await signUp('bob@example.com');
     const save = (cookie, status) => own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status, note: '' });

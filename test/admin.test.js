@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js';
 import { attachUser, requireAdmin } from '../src/auth.js';
 import { setAdmin } from '../scripts/set-admin.js';
 import { JSDOM } from 'jsdom';
+import { auth0Cookie } from './helpers/auth0-session.js';
 
 let db, app;
 beforeEach(() => {
@@ -21,9 +22,10 @@ const bob = { email: 'bob@example.com', password: 'battery staple' };
 
 // Two accounts signed up; returns their session cookies.
 async function twoAccounts() {
-  const a = await post('/api/signup', ada);
-  const b = await post('/api/signup', bob);
-  return { a: pair(a), b: pair(b) };
+  await post('/api/signup', ada);
+  await post('/api/signup', bob);
+  // Auth0 sessions: whether one is admin depends only on the account (setAdmin).
+  return { a: auth0Cookie(db, ada.email), b: auth0Cookie(db, bob.email) };
 }
 const asCookie = (path, cookie) => {
   const r = request(app).get(path);
@@ -103,12 +105,12 @@ describe('sign-in and sign-up bodies', () => {
     expect(res.body).toEqual({ email: 'ada@example.com', admin: false });
   });
 
-  it('sign-in answers admin: true for the admin and false for others', async () => {
+  it('password sign-in answers admin: false, for the admin account too', async () => {
     await twoAccounts();
     setAdmin(db, ada.email, 'auth0|' + ada.email);
     const a = await post('/api/signin', ada);
     expect(a.status).toBe(200);
-    expect(a.body).toEqual({ email: 'ada@example.com', admin: true });
+    expect(a.body).toEqual({ email: 'ada@example.com', admin: false });
     const b = await post('/api/signin', bob);
     expect(b.status).toBe(200);
     expect(b.body).toEqual({ email: 'bob@example.com', admin: false });
@@ -256,13 +258,13 @@ describe('GET /admin content', () => {
     expect(empty.d.querySelector('#admin-history-heading').textContent).toBe('History');
     expect(empty.d.querySelectorAll('#history-list li')).toHaveLength(0);
 
-    const save = (body) => own(request(app).post(`/api/admin/ideas/${id}/status`)).set('Cookie', pair(signin)).send(body);
-    const signin = await post('/api/signin', ada);
+    const signin = auth0Cookie(db, ada.email);
+    const save = (body) => own(request(app).post(`/api/admin/ideas/${id}/status`)).set('Cookie', signin).send(body);
     await save({ status: 'planned', note: '' });
     await new Promise((r) => setTimeout(r, 5));
     await save({ status: 'planned', note: 'Soon' });
     db.prepare('UPDATE idea_history SET created_at = ? WHERE id = 1').run('2024-12-10T14:15:00.000Z');
-    const res = await asCookie('/admin', pair(signin));
+    const res = await asCookie('/admin', signin);
     const d = new JSDOM(res.text).window.document;
     expect(d.getElementById('history-empty').hidden).toBe(true);
     const items = [...d.querySelectorAll('#history-list li')];
@@ -324,6 +326,83 @@ describe('GET /admin content', () => {
   });
 });
 
+describe('password sessions never give admin rights', () => {
+  const signedIn = async () => {
+    await twoAccounts();
+    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    return pair(await post('/api/signin', ada));
+  };
+
+  it('gives the admin account\'s password sign-in 403 on the guard, admin routes and /admin, and admin: false', async () => {
+    const cookie = await signedIn();
+    const guarded = await request(guardedApp()).get('/api/secret').set('Cookie', cookie);
+    expect(guarded.status).toBe(403);
+    expect(guarded.body).toEqual({ error: 'Only the admin can do this.' });
+    const page = await asCookie('/admin', cookie);
+    expect(page.status).toBe(403);
+    expect(page.text).not.toContain('<h1>Admin</h1>');
+    const me = await asCookie('/api/me', cookie);
+    expect(me.body).toEqual({ email: 'ada@example.com', admin: false });
+    const idea = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('t', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
+    const status = await own(request(app).post(`/api/admin/ideas/${idea}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
+    expect(status.status).toBe(403);
+    const merge = await own(request(app).post(`/api/admin/ideas/${idea}/merge`)).set('Cookie', cookie).send({ into: idea });
+    expect(merge.status).toBe(403);
+    expect((await asCookie('/api/admin/history', cookie)).status).toBe(403);
+    expect(db.prepare('SELECT status FROM ideas WHERE id = ?').get(idea).status).toBe('under_review');
+  });
+
+  it('answers admin: false when signing the admin account in with a password', async () => {
+    const cookie = await signedIn();
+    expect(cookie).toMatch(/^session=/);
+    expect(db.prepare('SELECT method FROM sessions').get().method).toBe('password');
+  });
+
+  it('still lets that password session vote', async () => {
+    const cookie = await signedIn();
+    const idea = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('t', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
+    const res = await own(request(app).post(`/api/ideas/${idea}/vote`)).set('Cookie', cookie).send({});
+    expect(res.status).toBeLessThan(300);
+    expect(db.prepare('SELECT COUNT(*) c FROM votes WHERE idea_id = ?').get(idea).c).toBe(1);
+  });
+
+  it('a session made before the upgrade (password) loses admin rights on its next request', async () => {
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    expect((await asCookie('/admin', a)).status).toBe(200);
+    db.prepare("UPDATE sessions SET method = 'password'").run();
+    expect((await asCookie('/admin', a)).status).toBe(403);
+    expect((await asCookie('/api/me', a)).body.admin).toBe(false);
+  });
+});
+
+describe('Auth0 sessions and the admin link', () => {
+  it('passes for the linked admin, and gives 403 to an Auth0 session of a non-admin', async () => {
+    const { a, b } = await twoAccounts();
+    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    const t = guardedApp();
+    expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(200);
+    expect((await request(t).get('/api/secret').set('Cookie', b)).status).toBe(403);
+  });
+
+  it('gives 403 on the next request once the Auth0 link is cleared', async () => {
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    const t = guardedApp();
+    expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(200);
+    db.prepare('UPDATE users SET auth0_sub = NULL WHERE email = ?').run(ada.email);
+    expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(403);
+    expect((await asCookie('/admin', a)).status).toBe(403);
+  });
+
+  it('gives 403 to an Auth0 session of an account with an Auth0 id that is not admin', async () => {
+    const { b } = await twoAccounts();
+    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|bob' WHERE email = ?").run(bob.email);
+    expect((await asCookie('/admin', b)).status).toBe(403);
+  });
+});
+
 describe('moving admin to another account', () => {
   it('changes every result on the next request without signing in again', async () => {
     const { a, b } = await twoAccounts();
@@ -354,7 +433,7 @@ describe('merged ideas on the admin page', () => {
   it('leave the Ideas list but stay in History with their title', async () => {
     await post('/api/signup', ada);
     setAdmin(db, ada.email, 'auth0|' + ada.email);
-    const cookie = pair(await post('/api/signin', ada));
+    const cookie = auth0Cookie(db, ada.email);
     const a = (await post('/api/ideas', { title: 'Gone dup', description: 'd' })).body.id;
     const b = (await post('/api/ideas', { title: 'Kept one', description: 'd' })).body.id;
     const s = await own(request(app).post(`/api/admin/ideas/${a}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
