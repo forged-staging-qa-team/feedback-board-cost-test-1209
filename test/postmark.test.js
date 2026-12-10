@@ -75,6 +75,45 @@ describe('createPostmarkMailer request', () => {
 });
 
 describe('createPostmarkMailer failures', () => {
+  // A fake fetch that follows redirects the way real fetch does unless told not to:
+  // with the default 'follow' it resends to the Location and returns that 2xx answer.
+  const redirectingFetch = (status) =>
+    vi.fn((_url, init) => {
+      const redirect = init.redirect ?? 'follow';
+      if (redirect === 'error') return Promise.reject(new TypeError(`redirect to ${TO}`));
+      if (redirect === 'manual') {
+        return reply(status, `<a href="https://elsewhere.example/${TOKEN}">moved</a>`);
+      }
+      return reply(200, okBody);
+    });
+
+  it('asks fetch not to follow redirects and still succeeds on a direct 2xx answer', async () => {
+    const fetch = vi.fn(() => reply(200, okBody));
+    const result = await mailerWith(fetch).send(mail);
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+    expect(result).toEqual({ ok: true });
+  });
+
+  it.each([301, 302, 303, 307, 308])(
+    'reports a %i redirect as an http failure instead of following it',
+    async (status) => {
+      const fetch = redirectingFetch(status);
+      const result = await mailerWith(fetch).send(mail);
+      expect(result).toEqual({ ok: false, kind: 'http', status });
+      expectSafe(result);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('reports an opaque redirect answer (status 0) as an http failure', async () => {
+    const fetch = vi.fn(() =>
+      Promise.resolve({ type: 'opaqueredirect', status: 0, ok: false, text: () => Promise.resolve('') }),
+    );
+    const result = await mailerWith(fetch).send(mail);
+    expect(result).toEqual({ ok: false, kind: 'http', status: 0 });
+    expectSafe(result);
+  });
+
   it('reports a non-2xx status with the status and Postmark ErrorCode', async () => {
     const fetch = vi.fn(() => reply(422, { ErrorCode: 300, Message: `bad address ${TO}` }));
     const result = await mailerWith(fetch).send(mail);

@@ -5,6 +5,7 @@
 //   { ok: true }
 // or
 //   { ok: false, kind, status?, errorCode? }
+// Redirects are never followed: a 3xx answer is an http failure.
 // where kind is one of FAILURE_KINDS. The failure holds only those safe facts
 // (never the token, the addresses, the email text or any error message), so a
 // caller can log it as is.
@@ -59,6 +60,9 @@ export function createPostmarkMailer({
             MessageStream: 'outbound',
           }),
           signal: controller.signal,
+          // Never follow a redirect: following would resend the token and the
+          // email to another address. A 3xx answer is reported as an http failure.
+          redirect: 'manual',
         });
       } catch {
         return fail(timedOut ? FAILURE_KINDS.timeout : FAILURE_KINDS.network);
