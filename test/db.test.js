@@ -190,3 +190,70 @@ describe('app', () => {
     expect(res.status).toBe(200);
   });
 });
+
+describe('admin flag', () => {
+  const DatabaseSync = process.getBuiltinModule('node:sqlite').DatabaseSync;
+  const oldDb = () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'old.db');
+    const old = new DatabaseSync(f);
+    old.exec(`
+      CREATE TABLE ideas (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+      CREATE TABLE votes (user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, idea_id INTEGER NOT NULL REFERENCES ideas (id) ON DELETE CASCADE, created_at TEXT NOT NULL, PRIMARY KEY (user_id, idea_id));
+      INSERT INTO ideas VALUES (1,'t','d','2024-01-01');
+      INSERT INTO users VALUES (1,'a@b.co','h1','2024-01-02'), (2,'c@d.co','h2','2024-01-03');
+      INSERT INTO sessions VALUES ('tok',1,'2024-01-04','2024-02-04');
+      INSERT INTO votes VALUES (1,1,'2024-01-05'), (2,1,'2024-01-06');
+    `);
+    old.close();
+    return f;
+  };
+  const rows = (db, t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map((r) => ({ ...r }));
+
+  it('adds is_admin to a pre-existing database, all accounts not admin, other rows unchanged, and reopens', () => {
+    const f = oldDb();
+    const first = openDatabase(f);
+    const info = first.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'is_admin');
+    expect(info).toMatchObject({ type: 'INTEGER', notnull: 1, dflt_value: '0' });
+    expect(rows(first, 'users')).toEqual([
+      { id: 1, email: 'a@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 0 },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0 },
+    ]);
+    first.close();
+    const db = openDatabase(f);
+    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01' }]);
+    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' }]);
+    expect(rows(db, 'votes')).toEqual([
+      { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
+      { user_id: 2, idea_id: 1, created_at: '2024-01-06' },
+    ]);
+    expect(db.prepare('SELECT COUNT(*) c FROM users WHERE is_admin = 0').get().c).toBe(2);
+  });
+
+  it('has the column on a fresh database, with new users not admin by default', () => {
+    const db = openDatabase(':memory:');
+    db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('a@b.co', 'h', 'now')").run();
+    expect(db.prepare('SELECT is_admin FROM users').get().is_admin).toBe(0);
+  });
+
+  it('refuses a second admin but allows many non-admins', () => {
+    const db = openDatabase(':memory:');
+    const ins = db.prepare("INSERT INTO users (email, password_hash, created_at, is_admin) VALUES (?, 'h', 'now', ?)");
+    ins.run('a@b.co', 1);
+    ins.run('b@b.co', 0);
+    ins.run('c@b.co', 0);
+    expect(() => ins.run('d@b.co', 1)).toThrow(/UNIQUE/);
+    expect(() => db.prepare("UPDATE users SET is_admin = 1 WHERE email = 'b@b.co'").run()).toThrow(/UNIQUE/);
+    expect(db.prepare('SELECT COUNT(*) c FROM users WHERE is_admin = 1').get().c).toBe(1);
+  });
+
+  it('a new account created through sign-up is never admin', async () => {
+    const db = openDatabase(':memory:');
+    const app = createApp({ db });
+    const res = await request(app).post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1')
+      .send({ email: 'new@example.com', password: 'correct horse' });
+    expect(res.status).toBe(201);
+    expect(db.prepare('SELECT is_admin FROM users').get().is_admin).toBe(0);
+  });
+});
