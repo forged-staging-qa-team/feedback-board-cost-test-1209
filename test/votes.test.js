@@ -155,7 +155,7 @@ describe('ideas carry vote totals', () => {
       expect(text).not.toMatch(/user/i);
     }
     expect(Object.keys(responses[0].body).sort()).toEqual(['voted', 'votes']);
-    expect(Object.keys(responses[1].body[0]).sort()).toEqual(['created_at', 'description', 'id', 'title', 'voted', 'votes']);
+    expect(Object.keys(responses[1].body[0]).sort()).toEqual(['created_at', 'description', 'id', 'note', 'status', 'title', 'voted', 'votes']);
   });
 });
 

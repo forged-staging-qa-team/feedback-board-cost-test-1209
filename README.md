@@ -38,6 +38,9 @@ Each client address gets at most 20 sign-up or sign-in attempts in any 15 minute
 ## Hosting
 Needs a persistent, writable disk for the SQLite file (set up manually by a person).
 
+## Statuses
+Every idea has a status: Under review (the default for new posts), Planned, In progress or Done, and an optional public note of up to 200 characters (counted in code points after trimming). `GET /api/ideas` and the 201 answer of `POST /api/ideas` carry `status` (`under_review`, `planned`, `in_progress` or `done`) and `note`; Done ideas stay in the list. Only the admin can change them, with `POST /api/admin/ideas/:id/status` and `{ "status": "...", "note": "..." }` (401 signed out, 403 for other accounts or another origin, 415 for a non-JSON body, 400 with `errors.status` / `errors.note`, 404 for an unknown idea). Each save that changes the status or note adds one row to a history only the admin can read, `GET /api/admin/history` (newest first); saving the same status and note again changes nothing. An idea's done date is set when it moves into Done, kept while it stays Done and cleared when it leaves Done. The rules are shared in `public/status.js`.
+
 ## Admin
 There is no admin until a person runs a command on the server, against an account that already signed up:
 
