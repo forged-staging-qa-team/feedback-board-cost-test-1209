@@ -5,9 +5,15 @@ import { gunzipSync, inflateSync } from 'node:zlib';
 import { validateIdea } from '../public/validate.js';
 import { validateStatus } from '../public/status.js';
 import { validateAccount } from '../public/account-validate.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   attachUser,
+  clearLoginCookie,
   clearSessionCookie,
+  LOGIN_MAX_AGE_SECONDS,
+  loginCookie,
+  newLoginToken,
+  readLoginCookie,
   createSession,
   deleteSession,
   hashPassword,
@@ -18,12 +24,14 @@ import {
   requireSameOrigin,
   sessionCookie,
   verifyPassword,
+  hashToken,
 } from './auth.js';
+import { Auth0Error, createAuth0 } from './auth0.js';
 import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 import { renderPrivacyPage } from './privacy.js';
 import { renderChangelogPage } from './changelog.js';
 import { FAILURE_KINDS } from './postmark.js';
-import { renderAdminPage, renderAdminDenied } from './admin.js';
+import { renderAdminPage, renderAdminDenied, renderAuthPage } from './admin.js';
 
 const BODY_LIMIT = 10 * 1024;
 
@@ -124,7 +132,10 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // `newIdeaEmail` is { mailer, baseUrl, log }: after each saved idea, mailer.send
 // ({ to, subject, textBody }) emails the current admin a link to it. Without it
 // (the default) nothing is sent. `log` defaults to console.error.
-export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail } = {}) {
+// `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
+// given; tests pass one with a local key and a fake token endpoint), and
+// `clock` gives the current Date for Auth0 login attempts and sessions.
+export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 = createAuth0(), clock = () => new Date() } = {}) {
   const app = express();
   app.locals.db = db;
   // Idle addresses are forgotten 15 minutes after their last attempt by an
@@ -474,6 +485,101 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail } = {})
       res.type('html').send(renderChangelogPage(listDone.all()));
     } catch (err) {
       next(err);
+    }
+  });
+
+  // Admin sign-in with Auth0 (Authorization Code flow with PKCE). Both routes
+  // are before the static files and every answer is no-store. A login attempt
+  // is one auth0_login_transactions row keyed by the SHA-256 of a random value
+  // that only the browser's login cookie holds (never the verifier or nonce).
+  // The state sent to Auth0 is derived from that same value, so it is checked
+  // against the cookie and need not be stored. Each attempt works once and for
+  // 10 minutes. Accounts are matched only by auth0_sub, never by email, and the
+  // callback never creates an account.
+  const LOGIN_TTL_MS = LOGIN_MAX_AGE_SECONDS * 1000;
+  const loginState = (token) => createHash('sha256').update(`auth0-state:${token}`).digest('base64url');
+  const sameText = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const x = Buffer.from(a);
+    const y = Buffer.from(b);
+    return x.length === y.length && timingSafeEqual(x, y);
+  };
+  const pruneLogins = db?.prepare('DELETE FROM auth0_login_transactions WHERE expires_at <= ?');
+  const insertLogin = db?.prepare(
+    'INSERT INTO auth0_login_transactions (key_hash, code_verifier, nonce, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  );
+  const takeLogin = db?.prepare(
+    'DELETE FROM auth0_login_transactions WHERE key_hash = ? RETURNING code_verifier, nonce, created_at, expires_at',
+  );
+  const findLinkedAdmin = db?.prepare('SELECT id FROM users WHERE auth0_sub = ? AND is_admin = 1');
+
+  const authPage = (res, status, title, message) => res.status(status).type('html').send(renderAuthPage(title, message));
+  const notSetUp = (res) =>
+    authPage(res, 503, 'Admin sign-in', "Admin sign-in isn't set up yet. The site owner needs to add the Auth0 settings.");
+  const signInFailed = (res, status = 400) => authPage(res, status, 'Sign-in failed', 'Sign-in failed or expired. Start again.');
+  const authConfigured = () => Boolean(db && auth0?.isConfigured);
+
+  app.get('/auth/login', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      // Each request may store a row, so it counts against the sign-up and
+      // sign-in attempt limit of this address.
+      const result = limiter.hit(addressKey(req.ip));
+      if (!result.allowed) {
+        return authPage(res.set('Retry-After', String(result.retryAfter)), 429, 'Too many attempts', 'Too many attempts. Please wait a few minutes and try again.');
+      }
+      if (!authConfigured()) return notSetUp(res);
+      const token = newLoginToken();
+      const { authorizeUrl, nonce, codeVerifier } = auth0.startLogin({ state: loginState(token) });
+      const now = clock();
+      pruneLogins.run(now.toISOString());
+      insertLogin.run(hashToken(token), codeVerifier, nonce, now.toISOString(), new Date(now.getTime() + LOGIN_TTL_MS).toISOString());
+      res.set('Set-Cookie', loginCookie(token)).redirect(303, authorizeUrl);
+    } catch (err) {
+      console.error(err instanceof Auth0Error ? err.message : err);
+      authPage(res, 500, 'Sign-in failed', 'Something went wrong. Start again.');
+    }
+  });
+
+  app.get('/auth/callback', async (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Set-Cookie', clearLoginCookie());
+    try {
+      if (!authConfigured()) return notSetUp(res);
+      const token = readLoginCookie(req.headers.cookie);
+      if (!token) return signInFailed(res);
+      // Single use: the row is gone before anything else is checked, so a
+      // second callback with the same cookie fails even if this one does.
+      const row = takeLogin.get(hashToken(token));
+      if (!row) return signInFailed(res);
+      const now = clock();
+      if (row.expires_at <= now.toISOString()) return signInFailed(res);
+      const { state, code, error } = req.query;
+      if (error !== undefined) return signInFailed(res);
+      if (!sameText(state, loginState(token))) return signInFailed(res);
+      if (typeof code !== 'string' || code === '') return signInFailed(res);
+
+      let idToken;
+      try {
+        idToken = await auth0.exchangeCode({ code, codeVerifier: row.code_verifier });
+      } catch {
+        return signInFailed(res, 502);
+      }
+      let sub;
+      try {
+        sub = await auth0.verifyIdToken(idToken, { nonce: row.nonce });
+      } catch {
+        return signInFailed(res);
+      }
+
+      const admin = findLinkedAdmin.get(sub);
+      if (!admin) return authPage(res, 403, 'Not the admin', 'This Auth0 account is not the admin for this board.');
+      // A password session (or any earlier one) never lingers alongside.
+      deleteSession(db, readSessionCookie(req.headers.cookie));
+      const { token: sessionToken } = createSession(db, Number(admin.id), 'auth0', clock(), sub);
+      res.append('Set-Cookie', sessionCookie(sessionToken)).redirect(303, '/admin');
+    } catch (err) {
+      console.error(err instanceof Auth0Error ? err.message : err);
+      authPage(res, 500, 'Sign-in failed', 'Something went wrong. Start again.');
     }
   });
 
