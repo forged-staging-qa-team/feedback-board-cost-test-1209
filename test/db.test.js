@@ -271,6 +271,87 @@ describe('admin flag', () => {
     expect(db.prepare('SELECT status, note, done_at, merged_into FROM ideas WHERE id = 2').get()).toEqual({ status: 'under_review', note: '', done_at: null, merged_into: null });
     expect(() => db.prepare("UPDATE ideas SET status = 'bogus'").run()).toThrow();
   });
+  it('upgrades a file from before merges: merged_into and into_idea_id NULL, every row unchanged, reopens', () => {
+    // Schema exactly as openDatabase created it before the merge columns existed.
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'pre-merge.db');
+    const old = new DatabaseSync(f);
+    old.exec(`
+      CREATE TABLE ideas (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE INDEX ideas_newest_first ON ideas (created_at DESC, id DESC);
+      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+      CREATE INDEX sessions_expires_at ON sessions (expires_at);
+      CREATE TABLE votes (user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, idea_id INTEGER NOT NULL REFERENCES ideas (id) ON DELETE CASCADE, created_at TEXT NOT NULL, PRIMARY KEY (user_id, idea_id));
+      CREATE INDEX votes_idea_id ON votes (idea_id);
+      ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE ideas ADD COLUMN status TEXT NOT NULL DEFAULT 'under_review'
+        CHECK (status IN ('under_review', 'planned', 'in_progress', 'done'));
+      ALTER TABLE ideas ADD COLUMN note TEXT NOT NULL DEFAULT '';
+      ALTER TABLE ideas ADD COLUMN done_at TEXT;
+      CREATE TABLE idea_history (id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id INTEGER NOT NULL REFERENCES ideas (id), kind TEXT NOT NULL,
+        from_status TEXT, to_status TEXT, from_note TEXT, to_note TEXT, created_at TEXT NOT NULL);
+      CREATE INDEX idea_history_newest_first ON idea_history (created_at DESC, id DESC);
+      CREATE UNIQUE INDEX users_one_admin ON users (is_admin) WHERE is_admin = 1;
+      INSERT INTO ideas VALUES
+        (1,'Dark mode','Please','2024-01-01','done','Shipped in 2.0','2024-03-05T10:00:00.000Z'),
+        (2,'Export','CSV too','2024-01-02','planned','',NULL),
+        (3,'Same as dark mode','dup','2024-01-03','under_review','',NULL);
+      INSERT INTO users VALUES (1,'admin@b.co','h1','2024-01-02',1), (2,'c@d.co','h2','2024-01-03',0);
+      INSERT INTO sessions VALUES ('tok',1,'2024-01-04','2024-02-04'), ('tok2',2,'2024-01-05','2024-02-05');
+      INSERT INTO votes VALUES (1,1,'2024-01-05'), (2,1,'2024-01-06'), (2,3,'2024-01-07');
+      INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES
+        (1,'status','under_review','planned','','Soon','2024-02-01T00:00:00.000Z'),
+        (1,'status','planned','done','Soon','Shipped in 2.0','2024-03-05T10:00:00.000Z'),
+        (2,'status','under_review','planned','','','2024-02-02T00:00:00.000Z');
+    `);
+    old.close();
+    const ideas = [
+      { id: 1, title: 'Dark mode', description: 'Please', created_at: '2024-01-01', status: 'done', note: 'Shipped in 2.0', done_at: '2024-03-05T10:00:00.000Z', merged_into: null },
+      { id: 2, title: 'Export', description: 'CSV too', created_at: '2024-01-02', status: 'planned', note: '', done_at: null, merged_into: null },
+      { id: 3, title: 'Same as dark mode', description: 'dup', created_at: '2024-01-03', status: 'under_review', note: '', done_at: null, merged_into: null },
+    ];
+    const history = [
+      { id: 1, idea_id: 1, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2024-02-01T00:00:00.000Z', into_idea_id: null },
+      { id: 2, idea_id: 1, kind: 'status', from_status: 'planned', to_status: 'done', from_note: 'Soon', to_note: 'Shipped in 2.0', created_at: '2024-03-05T10:00:00.000Z', into_idea_id: null },
+      { id: 3, idea_id: 2, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: '', created_at: '2024-02-02T00:00:00.000Z', into_idea_id: null },
+    ];
+    const users = [
+      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1 },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0 },
+    ];
+    const sessions = [
+      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' },
+      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05' },
+    ];
+    const votes = [
+      { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
+      { user_id: 2, idea_id: 1, created_at: '2024-01-06' },
+      { user_id: 2, idea_id: 3, created_at: '2024-01-07' },
+    ];
+    for (let k = 0; k < 2; k++) {
+      const db = openDatabase(f);
+      expect(db.prepare('PRAGMA table_info(ideas)').all().find((c) => c.name === 'merged_into'))
+        .toMatchObject({ type: 'INTEGER', notnull: 0, dflt_value: null });
+      expect(db.prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name))
+        .toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id']);
+      expect(rows(db, 'ideas')).toEqual(ideas);
+      expect(rows(db, 'idea_history')).toEqual(history);
+      expect(rows(db, 'users')).toEqual(users);
+      expect(rows(db, 'sessions')).toEqual(sessions);
+      expect(rows(db, 'votes')).toEqual(votes);
+      db.close();
+    }
+    // An idea inserted without naming the column, as POST /api/ideas does, is not merged.
+    const db = openDatabase(f);
+    db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('New','n','2024-04-01')").run();
+    expect(db.prepare('SELECT merged_into FROM ideas WHERE id = 4').get().merged_into).toBe(null);
+    // A merge row names the kept idea; status rows above keep NULL.
+    db.prepare("UPDATE ideas SET merged_into = 1 WHERE id = 3").run();
+    db.prepare("INSERT INTO idea_history (idea_id, kind, into_idea_id, created_at) VALUES (3, 'merge', 1, '2024-04-02')").run();
+    expect(db.prepare("SELECT idea_id, into_idea_id FROM idea_history WHERE kind = 'merge'").get()).toEqual({ idea_id: 3, into_idea_id: 1 });
+    expect(db.prepare('SELECT COUNT(*) c FROM idea_history WHERE into_idea_id IS NULL').get().c).toBe(3);
+    expect(() => db.prepare('UPDATE ideas SET merged_into = 99 WHERE id = 2').run()).toThrow(/FOREIGN KEY/);
+  });
   it('has a history table without account columns', () => {
     const h = openDatabase(':memory:').prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name);
     expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id']);
