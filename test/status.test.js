@@ -11,7 +11,7 @@ beforeEach(async () => {
   app = createApp({ db });
   admin = await signUp('admin@example.com');
   other = await signUp('other@example.com');
-  setAdmin(db, 'admin@example.com');
+  setAdmin(db, 'admin@example.com', 'auth0|' + 'admin@example.com');
 });
 
 const own = (req) => req.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');

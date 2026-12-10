@@ -14,7 +14,7 @@ beforeEach(async () => {
   app = createApp({ db });
   admin = await signUp('admin@example.com');
   other = await signUp('other@example.com');
-  setAdmin(db, 'admin@example.com');
+  setAdmin(db, 'admin@example.com', 'auth0|' + 'admin@example.com');
 });
 
 const own = (req) => req.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
@@ -237,7 +237,7 @@ describe('a vote racing a merge on another connection', () => {
     const up = async (email) => cookieOf(await own(request(fileApp).post('/api/signup')).send({ email, password: 'correct horse' }));
     const adminCookie = await up('admin@example.com');
     const voter = await up('voter@example.com');
-    setAdmin(fileDb, 'admin@example.com');
+    setAdmin(fileDb, 'admin@example.com', 'auth0|' + 'admin@example.com');
     const idea = async (title) => (await request(fileApp).post('/api/ideas').send({ title, description: 'd' })).body.id;
     const dup = await idea('Dup');
     const kept = await idea('Kept');

@@ -22,7 +22,7 @@ async function setup(routes) {
   id = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
   const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
   const up = await own(request(app).post('/api/signup')).send({ email: 'ada@example.com', password: 'correct horse' });
-  setAdmin(db, 'ada@example.com');
+  setAdmin(db, 'ada@example.com', 'auth0|' + 'ada@example.com');
   const cookie = up.headers['set-cookie'][0].split(';')[0];
   const res = await request(app).get('/admin').set('Cookie', cookie);
   doc = new JSDOM(res.text).window.document;
@@ -620,7 +620,7 @@ describe('changer emails that look like HTML', () => {
     const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
     const up = await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
     expect(up.status).toBe(201);
-    setAdmin(db, email);
+    setAdmin(db, email, 'auth0|' + email);
     const cookie = up.headers['set-cookie'][0].split(';')[0];
     const saved = await own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
     expect(saved.status).toBe(200);
@@ -668,4 +668,36 @@ describe('changer emails that look like HTML', () => {
       expect(elementsMadeByEmail(doc)).toHaveLength(0);
     });
   }
+});
+
+describe('History after the admin is linked to an Auth0 user id', () => {
+  it('still shows the admin email on changes saved before and after linking, and after admin moves', async () => {
+    const db = openDatabase(':memory:');
+    const app = createApp({ db });
+    const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
+    const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
+    const signUp = async (email) => (await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' })).headers['set-cookie'][0].split(';')[0];
+    const adaCookie = await signUp('ada@example.com');
+    const bobCookie = await signUp('bob@example.com');
+    const save = (cookie, status) => own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', cookie).send({ status, note: '' });
+    const bys = async (cookie) => {
+      const res = await request(app).get('/admin').set('Cookie', cookie);
+      expect(res.status).toBe(200);
+      return [...new JSDOM(res.text).window.document.querySelectorAll('#history-list .history-by')].map((e) => e.textContent);
+    };
+
+    setAdmin(db, 'ada@example.com', 'auth0|ada1');
+    expect((await save(adaCookie, 'planned')).status).toBe(200);
+    expect(await bys(adaCookie)).toEqual(['Changed by ada@example.com']);
+
+    setAdmin(db, 'ADA@example.com', 'auth0|ada1'); // same link again
+    expect((await save(adaCookie, 'in_progress')).status).toBe(200);
+    expect(await bys(adaCookie)).toEqual(['Changed by ada@example.com', 'Changed by ada@example.com']);
+    const hist = await request(app).get('/api/admin/history').set('Cookie', adaCookie);
+    expect(hist.body.map((h) => h.changed_by_email)).toEqual(['ada@example.com', 'ada@example.com']);
+
+    setAdmin(db, 'bob@example.com', 'auth0|bob1'); // admin moves; ada's rows keep her email
+    expect((await save(bobCookie, 'done')).status).toBe(200);
+    expect(await bys(bobCookie)).toEqual(['Changed by bob@example.com', 'Changed by ada@example.com', 'Changed by ada@example.com']);
+  });
 });
