@@ -82,18 +82,22 @@ const isToken = (token) => typeof token === 'string' && TOKEN_PATTERN.test(token
 export const SESSION_METHODS = ['password', 'auth0'];
 
 // `method` is how the session started: 'password' (default) or 'auth0'. An
-// 'auth0' session is bound to the Auth0 user id the account is linked to at this
-// moment (sessions.auth0_sub), so create it right after matching that link.
-export function createSession(db, userId, method = 'password', now = new Date()) {
+// 'auth0' session is bound to one Auth0 user id, stored in sessions.auth0_sub:
+// `auth0Sub` (the id that signed in) when given, else the account's link at
+// this moment. Admin rights need it to equal the account's current link.
+export function createSession(db, userId, method = 'password', now = new Date(), auth0Sub = null) {
   if (!SESSION_METHODS.includes(method)) throw new TypeError('invalid session method');
+  if (auth0Sub !== null && (method !== 'auth0' || typeof auth0Sub !== 'string' || auth0Sub === '')) {
+    throw new TypeError('only an auth0 session has an Auth0 user id');
+  }
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
   db.prepare(
     `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method, auth0_sub)
-     VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'auth0' THEN (SELECT auth0_sub FROM users WHERE id = ?) END)`,
-  ).run(hashToken(token), userId, createdAt, expiresAt, method, method, userId);
+     VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'auth0' THEN COALESCE(?, (SELECT auth0_sub FROM users WHERE id = ?)) END)`,
+  ).run(hashToken(token), userId, createdAt, expiresAt, method, method, auth0Sub, userId);
   return { token, expiresAt };
 }
 
