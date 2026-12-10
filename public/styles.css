@@ -121,5 +121,6 @@ button.secondary:disabled { color: var(--accent-text); }
 .sort-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); }
 .sort-switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }
 /* The idea form holds focus only while a post sent from the focused Post idea
-   button is out (the button is disabled then); it draws no ring of its own. */
-#idea-form:focus { outline: none; }
+   button is out (the button is disabled then). It shows the same focus ring as
+   every other control, so keyboard users still see where focus is. */
+#idea-form:focus { outline: 3px solid var(--accent); outline-offset: 2px; }
