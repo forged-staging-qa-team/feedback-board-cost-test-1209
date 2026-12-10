@@ -1507,9 +1507,14 @@ describe('sort switch', () => {
       await flush();
     }
     // jsdom has no layout and no scrollIntoView: stub it once the page exists.
+    // window.scrollTo (used to stop a running smooth scroll) is recorded in
+    // `stops`.
+    let stops;
     const stubScroll = () => {
       scrolls = [];
+      stops = [];
       win().HTMLElement.prototype.scrollIntoView = function scrollIntoView(arg) { scrolls.push({ id: this.dataset.id, arg }); };
+      win().scrollTo = (arg) => { stops.push(arg); };
     };
 
     it('under Most votes the post lands after ideas with votes and first among the 0-vote ideas', async () => {
@@ -1880,6 +1885,49 @@ describe('sort switch', () => {
           expect(scrollsOf('9')).toHaveLength(2);
         });
 
+        // Finding 3: the answer puts the post fully on screen while the scroll
+        // to its old place is still running; that scroll must stop there, or
+        // it carries the post off screen.
+        it('an answer that puts the post fully on screen stops that scroll where it is', async () => {
+          await loaded(null, LIST);
+          await press('Newest');
+          layout(900);
+          await post(mine());
+          expect(stops).toHaveLength(0);
+          layout(100);
+          answer(lists[1], 200, NEW_ORDER);
+          await flush();
+          expect(order()[0]).toBe('9');
+          expect(stops).toEqual([{ left: 0, top: 0, behavior: 'instant' }]);
+          expect(scrollsOf('9')).toHaveLength(1);
+        });
+
+        it('a post made just before a switch, moved off screen by its answer, is scrolled to again', async () => {
+          await loaded(null, LIST);
+          layout(900);
+          await post(mine());
+          expect(order()).toEqual(['4', '5', '9', '6', '7']);
+          await press('Newest');
+          answer(lists[1], 200, [mine(), ...NEW_ORDER]);
+          await flush();
+          expect(order()[0]).toBe('9');
+          expect(stops).toHaveLength(1);
+          expect(scrollsOf('9')).toHaveLength(2);
+          expect(scrollsOf('9')[1].arg).toEqual({ behavior: 'smooth', block: 'nearest' });
+        });
+
+        it('a post made just before a switch, put fully on screen by its answer, stops that scroll', async () => {
+          await loaded(null, LIST);
+          layout(900);
+          await post(mine());
+          await press('Newest');
+          layout(100);
+          answer(lists[1], 200, [mine(), ...NEW_ORDER]);
+          await flush();
+          expect(stops).toHaveLength(1);
+          expect(scrollsOf('9')).toHaveLength(1);
+        });
+
         it('once the visitor takes over with the wheel, the answer does not pull the page back', async () => {
           start();
           answer(me[0], 200, { email: null });
@@ -1928,6 +1976,7 @@ describe('sort switch', () => {
         answer(lists[0], 200, LIST);
         await flush();
         expect(scrollsOf('9')).toHaveLength(1);
+        expect(stops).toHaveLength(0);
       });
     });
 
