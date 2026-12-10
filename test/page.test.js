@@ -1880,13 +1880,25 @@ describe('sort switch', () => {
           expect(scrollsOf('9')).toHaveLength(2);
         });
 
+        it('once the visitor takes over with the wheel, the answer does not pull the page back', async () => {
+          start();
+          answer(me[0], 200, { email: null });
+          await flush();
+          layout(900);
+          await post(mine());
+          doc.dispatchEvent(new (win().Event)('wheel'));
+          answer(lists[0], 200, LIST);
+          await flush();
+          expect(scrollsOf('9')).toHaveLength(1);
+        });
+
         it('once that scroll has ended off screen, the answer does not pull the page back', async () => {
           start();
           answer(me[0], 200, { email: null });
           await flush();
           layout(900);
           await post(mine());
-          win().dispatchEvent(new (win().Event)('scrollend'));
+          doc.dispatchEvent(new (win().Event)('scrollend'));
           answer(lists[0], 200, LIST);
           await flush();
           expect(scrollsOf('9')).toHaveLength(1);
@@ -1910,6 +1922,8 @@ describe('sort switch', () => {
         await flush();
         layout();
         await post(mine());
+        // The scroll to the post ends, then the visitor scrolls away.
+        doc.dispatchEvent(new (win().Event)('scrollend'));
         layout(-2000);
         answer(lists[0], 200, LIST);
         await flush();
