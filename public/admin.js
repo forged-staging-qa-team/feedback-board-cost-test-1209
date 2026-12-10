@@ -144,6 +144,7 @@ export function initAdminPage(doc, fetchImpl) {
 
     p.button.disabled = true;
     p.button.textContent = SAVING_LABEL;
+    let saved = false;
     try {
       let response;
       try {
@@ -173,7 +174,7 @@ export function initAdminPage(doc, fetchImpl) {
           updateCounter(p);
         }
         p.saved.textContent = unchanged ? SAVED_MESSAGE : SAVED_EARLIER_MESSAGE;
-        await refreshHistory();
+        saved = true;
       } else if (response.status === 400 && body?.errors && (body.errors.status || body.errors.note)) {
         setFieldError(p.select, p.statusError, body.errors.status ?? '');
         setFieldError(p.note, p.noteError, body.errors.note ?? '');
@@ -187,6 +188,8 @@ export function initAdminPage(doc, fetchImpl) {
       p.button.disabled = false;
       p.button.textContent = 'Save';
     }
+    // The save is done; the history reload runs with the button back to Save.
+    if (saved) await refreshHistory();
   }
 
   list.addEventListener('submit', (event) => {
