@@ -544,3 +544,52 @@ describe('merge control', () => {
     expect(el('merge-fail', 1).textContent).toBe("Couldn't merge. Please try again.");
   });
 });
+
+describe('merge styles', () => {
+  // The stylesheet with its tokens filled in, so jsdom can resolve the cascade.
+  const raw = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const tokens = Object.fromEntries([...raw.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  const css = raw.replace(/var\((--[\w-]+)\)/g, (_, name) => tokens[name]);
+  const styled = (ideas) => {
+    const html = renderAdminPage({ ideas }).replace('</head>', `<style>${css}</style></head>`);
+    return new JSDOM(html).window;
+  };
+  const channels = (color) => color.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const luminance = (color) => channels(color)
+    .map((c) => { const x = c / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; })
+    .reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  const ideas = [1, 2].map((id) => ({ id, title: `Idea ${id}`, status: 'under_review', note: '' }));
+
+  it('gives every merge button, enabled or disabled, text with at least 4.5:1 contrast (finding 3)', () => {
+    const win = styled(ideas);
+    const buttons = [...win.document.querySelectorAll('.admin-merge button')];
+    expect(buttons.map((b) => b.className)).toEqual(expect.arrayContaining(['secondary merge-open', 'merge-go', 'secondary merge-cancel']));
+    for (const button of buttons) {
+      for (const disabled of [false, true]) {
+        button.disabled = disabled;
+        const style = win.getComputedStyle(button);
+        expect(style.backgroundColor, `${button.className} disabled=${disabled}`).not.toBe('rgba(0, 0, 0, 0)');
+        expect(contrast(style.color, style.backgroundColor), `${button.className} disabled=${disabled}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('disables the only idea\'s Merge… with readable text, as rendered by the server (finding 3)', () => {
+    const win = styled([ideas[0]]);
+    const open = win.document.getElementById('merge-open-1');
+    expect(open.disabled).toBe(true);
+    const style = win.getComputedStyle(open);
+    expect(contrast(style.color, style.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps the empty "Merged." live region rendered so it is announced when filled (finding 2)', () => {
+    const win = styled(ideas);
+    const region = win.document.getElementById('admin-merged');
+    expect(region.textContent).toBe('');
+    expect(region.getAttribute('role')).toBe('status');
+    expect(region.hidden).toBe(false);
+    expect(win.getComputedStyle(region).display).not.toBe('none');
+    expect(win.getComputedStyle(region).visibility).not.toBe('hidden');
+  });
+});
