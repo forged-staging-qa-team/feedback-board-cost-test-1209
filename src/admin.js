@@ -22,8 +22,35 @@ const page = (title, body, script = '') => `<!doctype html>
 
 // Every user-written value goes through escapeHtml; ids and statuses are
 // checked values from the database.
-function ideaItem(idea) {
+function mergePart(id, others) {
+  const choices = others
+    .map((o) => `<option value="${Number(o.id)}">${escapeHtml(o.title)}</option>`)
+    .join('');
+  const off = others.length === 0 ? ' disabled' : '';
+  return `
+        <div class="admin-merge" data-id="${id}">
+          <div class="field">
+            <label for="merge-into-${id}">Merge this idea into</label>
+            <select id="merge-into-${id}" aria-describedby="merge-error-${id}"${off}>
+              <option value="">Choose the idea to keep</option>${choices}
+            </select>
+            <p id="merge-error-${id}" class="error" hidden></p>
+          </div>
+          <button type="button" class="secondary merge-open" id="merge-open-${id}"${off}>Merge\u2026</button>
+          <div id="merge-confirm-${id}" class="merge-confirm" role="group" aria-labelledby="merge-confirm-text-${id}" tabindex="-1" hidden>
+            <p id="merge-confirm-text-${id}"></p>
+            <div class="merge-actions">
+              <button type="button" class="merge-go">Merge</button>
+              <button type="button" class="secondary merge-cancel">Cancel</button>
+            </div>
+          </div>
+          <p id="merge-fail-${id}" class="error" role="alert" hidden></p>
+        </div>`;
+}
+
+function ideaItem(idea, _index, all) {
   const id = Number(idea.id);
+  const others = all.filter((o) => Number(o.id) !== id);
   const options = STATUSES.map(
     (s) => `<option value="${s.value}"${s.value === idea.status ? ' selected' : ''}>${escapeHtml(s.label)}</option>`,
   ).join('');
@@ -46,7 +73,7 @@ function ideaItem(idea) {
           <button type="submit">Save</button>
           <p id="saved-${id}" class="muted admin-saved" role="status"></p>
           <p id="save-error-${id}" class="error" role="alert" hidden></p>
-        </form>
+        </form>${mergePart(id, others)}
       </li>`;
 }
 
@@ -66,7 +93,8 @@ export function renderAdminPage({ ideas = [], history = [] } = {}) {
   return page('Admin', `
     <p><a class="back-link" href="/">Back to Ideas</a></p>
     <section aria-labelledby="admin-ideas-heading">
-      <h2 id="admin-ideas-heading">Ideas</h2>
+      <h2 id="admin-ideas-heading" tabindex="-1">Ideas</h2>
+      <p id="admin-merged" class="muted admin-merged" role="status"></p>
       <p id="admin-ideas-empty" class="muted"${ideas.length > 0 ? ' hidden' : ''}>No ideas yet.</p>
       <ul id="admin-ideas" class="admin-list">${ideas.map(ideaItem).join('')}
       </ul>
