@@ -1838,6 +1838,61 @@ describe('sort switch', () => {
         expect(scrollsOf('9')).toHaveLength(2);
       });
 
+      // The smooth scroll started by the post is still running when the
+      // answer arrives, so the card is not on screen yet; it is scrolled to
+      // again at its new place.
+      describe('while the scroll to the post is still running', () => {
+        it('during a switch to Newest', async () => {
+          await loaded(null, LIST);
+          await press('Newest');
+          layout(900);
+          await post(mine());
+          expect(scrollsOf('9')).toHaveLength(1);
+          answer(lists[1], 200, [...NEW_ORDER, ...LIST.map((i) => ({ ...i, id: i.id + 100 }))]);
+          await flush();
+          expect(order()[0]).toBe('9');
+          expect(scrollsOf('9')).toHaveLength(2);
+          expect(scrollsOf('9')[1].arg).toEqual({ behavior: 'smooth', block: 'nearest' });
+        });
+
+        it('during a switch to Most votes', async () => {
+          await loaded(null, LIST);
+          await press('Newest');
+          answer(lists[1], 200, NEW_ORDER);
+          await flush();
+          await press('Most votes');
+          layout(2000);
+          await post(mine());
+          answer(lists[2], 200, LIST);
+          await flush();
+          expect(order()).toEqual(['4', '5', '9', '6', '7']);
+          expect(scrollsOf('9')).toHaveLength(2);
+        });
+
+        it('during the first load', async () => {
+          start();
+          answer(me[0], 200, { email: null });
+          await flush();
+          layout(900);
+          await post(mine());
+          answer(lists[0], 200, LIST);
+          await flush();
+          expect(scrollsOf('9')).toHaveLength(2);
+        });
+
+        it('once that scroll has ended off screen, the answer does not pull the page back', async () => {
+          start();
+          answer(me[0], 200, { email: null });
+          await flush();
+          layout(900);
+          await post(mine());
+          win().dispatchEvent(new (win().Event)('scrollend'));
+          answer(lists[0], 200, LIST);
+          await flush();
+          expect(scrollsOf('9')).toHaveLength(1);
+        });
+      });
+
       it('a post that stays fully on screen is not scrolled again', async () => {
         start();
         answer(me[0], 200, { email: null });
