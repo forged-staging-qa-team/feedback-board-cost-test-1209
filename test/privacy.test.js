@@ -183,7 +183,7 @@ describe('GET /privacy', () => {
     const why = text.split('<h2>Why we collect it</h2>')[1].split('<h2>')[0];
     expect(why).toContain('The status and note let the admin say where each idea stands.');
     expect(collect).toContain("a private record of each change to an idea's status or note (the idea, the status and note before and after, and the time)");
-    expect(collect).toContain('That record has no separate field for an account, an email address or a network address, and only the admin can see it.');
+    expect(collect).toContain('The record also notes which admin account made each status or note change, and has no separate field for a network address. Changes recorded before this was added show no account. Only the admin can see it.');
     // A note is free text, so the page must not claim the note or the record
     // can never identify someone.
     expect(collect).toContain('A note is free text the admin writes, so it can name or describe a person, and the record keeps each wording it had.');
@@ -200,7 +200,7 @@ describe('GET /privacy', () => {
       const { text } = await get(settings);
       // The Ideas page does not draw statuses or notes yet (public/app.js).
       expect(text).not.toMatch(/shows? (a|its|the) status|may show a (public )?note|badge/i);
-      // The record has no account or address column, but its note text can
+      // The record names the admin account and its note text can
       // still identify someone, so no blanket claim about its contents.
       expect(text).not.toMatch(/holds no account|holds no email|not about you|None of this is collected from you/i);
       expect(text).not.toMatch(/cannot identify|does not identify/i);

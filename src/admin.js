@@ -82,7 +82,8 @@ function historyItem(entry) {
   return `
       <li>
         <strong class="history-title">${escapeHtml(entry.idea_title)}</strong>
-        <span class="history-change">${lines}</span>
+        <span class="history-change">${lines}</span>${entry.changed_by_email ? `
+        <span class="history-by">Changed by ${escapeHtml(entry.changed_by_email)}</span>` : ''}
         <time class="posted" datetime="${escapeHtml(entry.created_at)}">${escapeHtml(historyDateLabel(entry.created_at, { utc: true }))}</time>
       </li>`;
 }
