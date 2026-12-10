@@ -3,7 +3,7 @@ import { NOTE_MAX, STATUSES, statusLabel } from '../public/status.js';
 import { countChars } from '../public/validate.js';
 import { describeChange, historyDateLabel } from '../public/admin-history.js';
 
-const page = (title, body, script = '') => `<!doctype html>
+export const page = (title, body, script = '') => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -107,6 +107,14 @@ export function renderAdminPage({ ideas = [], history = [] } = {}) {
       <ol id="history-list" class="admin-list">${history.map(historyItem).join('')}
       </ol>
     </section>`, '\n  <script type="module" src="/admin.js"></script>');
+}
+
+// The small result pages of /auth/login and /auth/callback: a heading, one
+// fixed message and the way back. Both strings are fixed text from the server.
+export function renderAuthPage(title, message) {
+  return page(escapeHtml(title), `
+    <p>${escapeHtml(message)}</p>
+    <p><a href="/">Back to Ideas</a></p>`);
 }
 
 // What anyone else gets: a plain message and no admin content.

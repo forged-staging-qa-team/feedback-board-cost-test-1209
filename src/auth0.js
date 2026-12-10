@@ -84,10 +84,14 @@ export function createAuth0({
   }
 
   // Starts a login: the caller keeps { state, nonce, codeVerifier } for the
-  // callback and sends the browser to authorizeUrl.
-  function startLogin() {
+  // callback and sends the browser to authorizeUrl. A caller that derives the
+  // state itself (so it need not store it) passes it in; otherwise it is random.
+  function startLogin({ state: givenState } = {}) {
     const c = requireConfig();
-    const state = randomToken();
+    if (givenState !== undefined && (typeof givenState !== 'string' || givenState.length < 32)) {
+      throw new Auth0Error('Auth0 sign-in failed.');
+    }
+    const state = givenState ?? randomToken();
     const nonce = randomToken();
     const codeVerifier = randomToken(48);
     const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
