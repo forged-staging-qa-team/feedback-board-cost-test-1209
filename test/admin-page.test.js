@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import { renderAdminPage } from '../src/admin.js';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
@@ -157,5 +159,159 @@ describe('history wording', () => {
     expect(describeChange({ ...entry, to_note: '' })).toEqual(['Under review to Planned']);
     expect(describeChange({ ...entry, from_status: 'planned', from_note: 'a', to_note: '' })).toEqual(['Note changed from \u201Ca\u201D to no note']);
     expect(describeChange(entry)).toEqual(['Under review to Planned', 'Note changed from no note to \u201CSoon\u201D']);
+  });
+});
+
+// Answers the test resolves itself, in any order, so overlapping saves are
+// reproduced without timers.
+function manualPage(ideas) {
+  doc = new JSDOM(renderAdminPage({ ideas })).window.document;
+  const pending = [];
+  fetchMock = vi.fn((url, init) => new Promise((resolve) => pending.push({ url, init, resolve })));
+  initAdminPage(doc, fetchMock);
+  return pending;
+}
+const ok = (body) => ({ status: 200, json: () => Promise.resolve(body) });
+const failed = () => ({ status: 500, json: () => Promise.resolve({ error: 'boom' }) });
+const submitIdea = (ideaId) => doc.querySelector(`form[data-id="${ideaId}"]`)
+  .dispatchEvent(new doc.defaultView.Event('submit', { bubbles: true, cancelable: true }));
+const historyEntry = (ideaId) => ({ ...entry, id: ideaId, idea_id: ideaId, idea_title: `Idea ${ideaId}` });
+const historyTitles = () => [...doc.querySelectorAll('#history-list .history-title')].map((e) => e.textContent);
+
+describe('edits made while a save is out', () => {
+  const one = [{ id: 1, title: 'Idea', status: 'under_review', note: '' }];
+  const field = (name) => doc.getElementById(`${name}-1`);
+  const change = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new doc.defaultView.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    el.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true }));
+  };
+  // Submits status/note, runs `during` while the save is out, then answers it.
+  async function saveWith(status, note, during) {
+    const pending = manualPage(one);
+    change(field('status'), status);
+    change(field('note'), note);
+    submitIdea(1);
+    await tick();
+    during();
+    pending[0].resolve(ok({ id: 1, status, note: note.trim() }));
+    await tick();
+    pending[1]?.resolve(ok([]));
+    await tick();
+  }
+
+  it('does not say Saved. when the note was edited after sending, and keeps the new text', async () => {
+    await saveWith('planned', 'first', () => change(field('note'), 'unsaved revision'));
+    expect(field('saved').textContent).not.toBe('Saved.');
+    expect(field('saved').textContent).toBe('Saved what you sent. Your newer changes are not saved yet.');
+    expect(field('note').value).toBe('unsaved revision');
+    expect(doc.querySelector('.status-badge').textContent).toBe('Planned');
+  });
+
+  it('does not say Saved. when the status was changed after sending', async () => {
+    await saveWith('planned', 'first', () => change(field('status'), 'done'));
+    expect(field('saved').textContent).toBe('Saved what you sent. Your newer changes are not saved yet.');
+    expect(field('status').value).toBe('done');
+    expect(doc.querySelector('.status-badge').textContent).toBe('Planned');
+  });
+
+  it('does not say Saved. when only spacing in the note was edited after sending', async () => {
+    await saveWith('planned', 'first', () => change(field('note'), 'first '));
+    expect(field('saved').textContent).toBe('Saved what you sent. Your newer changes are not saved yet.');
+    expect(field('note').value).toBe('first ');
+  });
+
+  it('says Saved. when the fields were changed and put back to what was sent', async () => {
+    await saveWith('planned', 'first', () => {
+      change(field('status'), 'done');
+      change(field('note'), 'other');
+      change(field('status'), 'planned');
+      change(field('note'), 'first');
+    });
+    expect(field('saved').textContent).toBe('Saved.');
+  });
+
+  it('says Saved. and shows the trimmed note when nothing was edited', async () => {
+    await saveWith('in_progress', '  Soon  ', () => {});
+    expect(field('saved').textContent).toBe('Saved.');
+    expect(field('note').value).toBe('Soon');
+  });
+});
+
+describe('overlapping history refreshes', () => {
+  const two = [1, 2].map((ideaId) => ({ id: ideaId, title: `Idea ${ideaId}`, status: 'under_review', note: '' }));
+  // Saves idea 1 then idea 2; pending[1] is idea 1's history, pending[3] idea 2's.
+  async function twoSaves() {
+    const pending = manualPage(two);
+    submitIdea(1);
+    await tick();
+    pending[0].resolve(ok({ id: 1, status: 'under_review', note: '' }));
+    await tick();
+    submitIdea(2);
+    await tick();
+    pending[2].resolve(ok({ id: 2, status: 'under_review', note: '' }));
+    await tick();
+    expect(pending.map((p) => p.url)).toEqual(['/api/admin/ideas/1/status', '/api/admin/history', '/api/admin/ideas/2/status', '/api/admin/history']);
+    return pending;
+  }
+  const older = ok([historyEntry(1)]);
+  const newer = ok([historyEntry(2), historyEntry(1)]);
+
+  it('keeps the newer snapshot when the older answer arrives last', async () => {
+    const pending = await twoSaves();
+    pending[3].resolve(newer);
+    await tick();
+    pending[1].resolve(older);
+    await tick();
+    expect(historyTitles()).toEqual(['Idea 2', 'Idea 1']);
+    expect(doc.getElementById('history-error').hidden).toBe(true);
+  });
+
+  it('shows the newer snapshot when the answers arrive in order', async () => {
+    const pending = await twoSaves();
+    pending[1].resolve(older);
+    await tick();
+    expect(historyTitles()).toEqual(['Idea 1']);
+    pending[3].resolve(newer);
+    await tick();
+    expect(historyTitles()).toEqual(['Idea 2', 'Idea 1']);
+  });
+
+  it('shows no error when an older refresh fails after a newer one was shown', async () => {
+    const pending = await twoSaves();
+    pending[3].resolve(newer);
+    await tick();
+    pending[1].resolve(failed());
+    await tick();
+    expect(historyTitles()).toEqual(['Idea 2', 'Idea 1']);
+    expect(doc.getElementById('history-error').hidden).toBe(true);
+  });
+
+  it('keeps the error when the newest refresh failed, even if an older one arrives after', async () => {
+    const pending = await twoSaves();
+    pending[3].resolve(failed());
+    await tick();
+    pending[1].resolve(older);
+    await tick();
+    expect(historyTitles()).toEqual(['Idea 1']);
+    expect(doc.getElementById('history-error').hidden).toBe(false);
+  });
+});
+
+describe('history note whitespace', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const rules = (selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter((m) => m[1].split(',').map((s) => s.trim()).includes(selector)).map((m) => m[2]).join(';');
+
+  it('keeps line breaks and repeated spaces in history lines, and still wraps', () => {
+    expect(rules('.history-line')).toMatch(/white-space:\s*pre-wrap/);
+  });
+
+  it('keeps note line breaks and spaces in the text the page shows', () => {
+    for (const [from_note, to_note] of [['One\nTwo', 'One Two'], ['a  b', 'a b'], ['tab\there', 'tab here']]) {
+      const html = renderAdminPage({ history: [{ ...entry, from_status: 'planned', to_status: 'planned', from_note, to_note }] });
+      const line = new JSDOM(html).window.document.querySelector('.history-line');
+      expect(line.textContent).toBe(`Note changed from \u201C${from_note}\u201D to \u201C${to_note}\u201D`);
+    }
   });
 });
