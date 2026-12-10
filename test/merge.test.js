@@ -7,12 +7,12 @@ import { Worker } from 'node:worker_threads';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { auth0Cookie } from './helpers/auth0-session.js';
+import { auth0Cookie, testAuth0 } from './helpers/auth0-session.js';
 
 let db, app, admin, other;
 beforeEach(async () => {
   db = openDatabase(':memory:');
-  app = createApp({ db });
+  app = createApp({ db, auth0: testAuth0() });
   await signUp('admin@example.com');
   other = await signUp('other@example.com');
   setAdmin(db, 'admin@example.com', 'auth0|' + 'admin@example.com');
@@ -235,7 +235,7 @@ describe('a vote racing a merge on another connection', () => {
         },
       };
     };
-    fileApp = createApp({ db: fileDb });
+    fileApp = createApp({ db: fileDb, auth0: testAuth0() });
     const up = async (email) => cookieOf(await own(request(fileApp).post('/api/signup')).send({ email, password: 'correct horse' }));
     await up('admin@example.com');
     const voter = await up('voter@example.com');
