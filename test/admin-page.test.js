@@ -434,6 +434,53 @@ describe('merge control', () => {
     expect(row.querySelector('.history-change').textContent).toBe('Merged into \u201CKept\u201D');
   });
 
+  it('keeps the choice and confirmation fixed while a merge is out (finding 1)', async () => {
+    const finishes = [];
+    page((url, init) => (init?.method === 'POST' ? new Promise((r) => { finishes.push(r); }) : reply(200, [])));
+    choose(1, 2);
+    click(el('merge-open', 1));
+    const confirm = el('merge-confirm', 1);
+    const text = el('merge-confirm-text', 1).textContent;
+    click(confirm.querySelector('.merge-go'));
+    await tick();
+    // The choice and Merge… are locked while the request names idea 2.
+    expect(el('merge-into', 1).disabled).toBe(true);
+    expect(el('merge-open', 1).disabled).toBe(true);
+    // A different choice and Merge… (even when the click still arrives) change nothing.
+    choose(1, 3);
+    click(el('merge-open', 1));
+    expect(el('merge-confirm-text', 1).textContent).toBe(text);
+    expect(el('merge-confirm-text', 1).textContent).not.toContain('\u201CThird\u201D');
+    expect(confirm.hidden).toBe(false);
+    expect(confirm.dataset.into).toBe('2');
+    // Cancel is locked too and does not hide the confirmation of the request that is out.
+    click(confirm.querySelector('.merge-cancel'));
+    expect(confirm.hidden).toBe(false);
+    // Another idea merged away meanwhile does not unlock the pending idea's choice.
+    choose(3, 2);
+    click(el('merge-open', 3));
+    click(el('merge-confirm', 3).querySelector('.merge-go'));
+    finishes[1]({ status: 200, json: () => Promise.resolve({ id: 3, into: 2, votes: 0 }) });
+    await tick();
+    await tick();
+    expect(doc.querySelector('li[data-id="3"]')).toBeNull();
+    expect(el('merge-into', 1).disabled).toBe(true);
+    expect(el('merge-open', 1).disabled).toBe(true);
+    expect(el('merge-confirm-text', 1).textContent).toBe(text);
+    expect(posts()).toHaveLength(2);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({ into: 2 });
+    // A refusal unlocks the choice again so a new attempt can be made.
+    finishes[0]({ status: 409, json: () => Promise.resolve({ error: 'Already merged.' }) });
+    await tick();
+    await tick();
+    expect(el('merge-into', 1).disabled).toBe(false);
+    expect(el('merge-open', 1).disabled).toBe(false);
+    choose(1, 2);
+    click(el('merge-open', 1));
+    expect(el('merge-confirm', 1).hidden).toBe(false);
+    expect(el('merge-confirm-text', 1).textContent).toContain('into \u201CKept\u201D');
+  });
+
   it('disables the choice of the last remaining idea once the others are merged away', async () => {
     page((url, init) => (init?.method === 'POST' ? reply(200, { id: 1, into: 2, votes: 0 }) : reply(200, [])));
     choose(1, 2);
