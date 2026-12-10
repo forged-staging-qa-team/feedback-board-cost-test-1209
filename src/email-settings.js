@@ -19,7 +19,12 @@ export function readEmailSettings(env = process.env) {
     try {
       const url = new URL(rawBase);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('scheme');
-      baseUrl = rawBase.replace(/\/+$/, '');
+      // A query or fragment (even an empty "?" or "#") would swallow the
+      // appended "/admin#idea-N", so the link would not open Admin.
+      if (/[?#]/.test(rawBase)) throw new Error('query or fragment');
+      // Rebuild from the parsed parts so the link base is exactly
+      // origin + path with no trailing slash: `${baseUrl}/admin#idea-N`.
+      baseUrl = url.origin + url.pathname.replace(/\/+$/, '');
     } catch {
       invalid.push('PUBLIC_BASE_URL');
     }

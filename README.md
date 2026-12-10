@@ -18,7 +18,7 @@ Requires Node 22.13+ (uses built-in `node:sqlite`, no native builds).
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
 - `POSTMARK_SERVER_TOKEN`: Postmark Server API token (secret). Needed for new-idea emails.
 - `POSTMARK_FROM_EMAIL`: the verified sender address new-idea emails come from.
-- `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`. Used only to build the Admin link in emails, never taken from request headers.
+- `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`, with no `?` query or `#` fragment (a trailing slash is fine). Used only to build the Admin link in emails, never taken from request headers.
 
 New-idea emails are on only when all three are set and valid; with none set they are off, and with some set or one invalid they are off and a warning names the missing or invalid settings (never their values).
 
