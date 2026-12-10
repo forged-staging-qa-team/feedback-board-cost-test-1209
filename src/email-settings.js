@@ -11,6 +11,8 @@ export function readEmailSettings(env = process.env) {
   const missing = [];
   const invalid = [];
   if (!token) missing.push('POSTMARK_SERVER_TOKEN');
+  // Node refuses these in an HTTP header value, so every send would fail.
+  else if (/[\r\n\0]/.test(token)) invalid.push('POSTMARK_SERVER_TOKEN');
   if (!from) missing.push('POSTMARK_FROM_EMAIL');
   else if (!EMAIL.test(from)) invalid.push('POSTMARK_FROM_EMAIL');
   let baseUrl = '';
