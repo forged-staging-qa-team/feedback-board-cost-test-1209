@@ -103,6 +103,14 @@ describe('startLogin', () => {
     expect(authorizeUrl).not.toContain(SECRET);
   });
 
+  it('uses a state given by the caller, and refuses a short one', () => {
+    const given = 'g'.repeat(43);
+    const { authorizeUrl, state } = make().startLogin({ state: given });
+    expect(state).toBe(given);
+    expect(new URL(authorizeUrl).searchParams.get('state')).toBe(given);
+    expect(() => make().startLogin({ state: 'short' })).toThrow(Auth0Error);
+  });
+
   it('uses fresh random values each time', () => {
     const auth0 = make();
     const a = auth0.startLogin();
