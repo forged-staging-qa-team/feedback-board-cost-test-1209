@@ -74,6 +74,7 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   }
   if (!ideaCols.includes('note')) db.exec("ALTER TABLE ideas ADD COLUMN note TEXT NOT NULL DEFAULT ''");
   if (!ideaCols.includes('done_at')) db.exec('ALTER TABLE ideas ADD COLUMN done_at TEXT');
+  if (!ideaCols.includes('merged_into')) db.exec('ALTER TABLE ideas ADD COLUMN merged_into INTEGER REFERENCES ideas (id)');
   // Admin-only history; records no account, email or address (one admin only).
   db.exec(`
     CREATE TABLE IF NOT EXISTS idea_history (
@@ -88,6 +89,10 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
     );
     CREATE INDEX IF NOT EXISTS idea_history_newest_first ON idea_history (created_at DESC, id DESC);
   `);
+  // Kept idea of a merge row (kind 'merge'); NULL on status rows.
+  if (!db.prepare('PRAGMA table_info(idea_history)').all().some((c) => c.name === 'into_idea_id')) {
+    db.exec('ALTER TABLE idea_history ADD COLUMN into_idea_id INTEGER REFERENCES ideas (id)');
+  }
   // At most one admin, enforced by the database itself.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin = 1');
   return db;

@@ -10,7 +10,7 @@ const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.n
 
 describe('db', () => {
   it('creates ideas table with anonymous columns', () => {
-    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'done_at']);
+    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'done_at', 'merged_into']);
   });
   it('uses DATABASE_PATH, creating parent folder', () => {
     const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'sub', 'x.db');
@@ -40,7 +40,7 @@ describe('users and sessions', () => {
     old.close();
     openDatabase(f).close();
     const db = openDatabase(f);
-    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null }]);
+    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
     const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(['users', 'sessions']));
     expect(db.prepare('PRAGMA index_info(sessions_expires_at)').all().map((c) => c.name)).toEqual(['expires_at']);
@@ -222,7 +222,7 @@ describe('admin flag', () => {
     ]);
     first.close();
     const db = openDatabase(f);
-    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null }]);
+    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
     expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
@@ -265,14 +265,14 @@ describe('admin flag', () => {
     openDatabase(f).close();
     const db = openDatabase(f);
     expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([
-      { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null },
+      { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null, merged_into: null },
     ]);
     db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('c','d','x')").run();
-    expect(db.prepare('SELECT status, note, done_at FROM ideas WHERE id = 2').get()).toEqual({ status: 'under_review', note: '', done_at: null });
+    expect(db.prepare('SELECT status, note, done_at, merged_into FROM ideas WHERE id = 2').get()).toEqual({ status: 'under_review', note: '', done_at: null, merged_into: null });
     expect(() => db.prepare("UPDATE ideas SET status = 'bogus'").run()).toThrow();
   });
   it('has a history table without account columns', () => {
     const h = openDatabase(':memory:').prepare('PRAGMA table_info(idea_history)').all().map((c) => c.name);
-    expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at']);
+    expect(h).toEqual(['id', 'idea_id', 'kind', 'from_status', 'to_status', 'from_note', 'to_note', 'created_at', 'into_idea_id']);
   });
 });
