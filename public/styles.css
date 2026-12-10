@@ -102,6 +102,8 @@ button:disabled {
 .account-bar { margin-bottom: var(--space-3); padding: var(--space-3); background: var(--surface); border-radius: var(--radius); }
 .account-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .account-row[hidden], .account-form[hidden] { display: none; }
+.account-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+.account-link[hidden] { display: none; }
 .account-email { margin-right: auto; overflow-wrap: anywhere; }
 .account-form { margin-top: var(--space-3); }
 .form-title { margin: 0 0 var(--space-2); font-weight: 600; }

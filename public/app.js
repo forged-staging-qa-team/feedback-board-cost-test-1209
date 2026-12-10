@@ -684,6 +684,7 @@ export function initAccountBar(doc, fetchImpl) {
   const signInButton = el('sign-in-button');
   const createButton = el('create-account-button');
   const signOutButton = el('sign-out-button');
+  const adminLink = el('admin-link');
   const fields = ['email', 'password'].map((name) => ({
     name,
     input: el(name === 'email' ? 'account-email-input' : 'account-password'),
@@ -727,7 +728,9 @@ export function initAccountBar(doc, fetchImpl) {
   // `initial` marks the first /api/me answer: only a signed-in answer counts
   // as an account change for the cards' vote state. Returns whether the
   // account shown changed.
-  function setUser(email, initial = false) {
+  // `admin` counts only when it is the boolean true; the link is a convenience,
+  // the server checks every admin request.
+  function setUser(email, initial = false, admin = false) {
     const known = typeof email === 'string' && email !== '';
     userGeneration += 1;
     const next = known ? email : null;
@@ -736,6 +739,7 @@ export function initAccountBar(doc, fetchImpl) {
     currentEmail = next;
     emailText.textContent = known ? email : '';
     signedIn.hidden = !known;
+    adminLink.hidden = !(known && admin === true);
     signedOut.hidden = known;
     if (known) closeForm();
     show(barStatus, '');
@@ -843,7 +847,7 @@ export function initAccountBar(doc, fetchImpl) {
         const current = generation === formGeneration;
         pending = false;
         closeForm();
-        setUser(body.email);
+        setUser(body.email, false, body.admin === true);
         if (current) signOutButton.focus();
         return;
       }
@@ -913,16 +917,20 @@ export function initAccountBar(doc, fetchImpl) {
   controller.ready = (async () => {
     const generation = userGeneration;
     let email = null;
+    let admin = false;
     try {
       const response = await fetchImpl('/api/me');
       if (response.status === 200) {
         const body = await response.json();
-        if (body && typeof body.email === 'string') email = body.email;
+        if (body && typeof body.email === 'string') {
+          email = body.email;
+          admin = body.admin === true;
+        }
       }
     } catch {
       // Treated as signed out: the buttons still work.
     }
-    if (generation === userGeneration) setUser(email, true);
+    if (generation === userGeneration) setUser(email, true, admin);
   })();
   return controller;
 }
