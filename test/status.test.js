@@ -120,6 +120,47 @@ describe('POST /api/admin/ideas/:id/status', () => {
     expect(idea(id).done_at).not.toBeNull();
   });
 
+  it('rolls the idea back when the history insert fails, and the next save works', async () => {
+    const id = await postIdea();
+    const failHistory = () => db.exec("CREATE TRIGGER fail_history BEFORE INSERT ON idea_history BEGIN SELECT RAISE(ABORT, 'forced failure'); END");
+    const expectRefused = async (body) => {
+      const before = idea(id);
+      const count = history().length;
+      expect((await setStatus(id, body)).status).toBe(500);
+      expect(idea(id)).toEqual(before);
+      expect(history()).toHaveLength(count);
+    };
+
+    // Moving into Done (status, note and done_at would all change).
+    failHistory();
+    await expectRefused({ status: 'done', note: 'later' });
+    db.exec('DROP TRIGGER fail_history');
+    const saved = await setStatus(id, { status: 'done', note: 'later' });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({ id, status: 'done', note: 'later', changed: true });
+    const doneAt = idea(id).done_at;
+    expect(doneAt).not.toBeNull();
+    expect(history()).toHaveLength(1);
+
+    // A note-only change on a Done idea, and leaving Done.
+    failHistory();
+    await expectRefused({ status: 'done', note: 'shipped' });
+    await expectRefused({ status: 'planned', note: 'later' });
+    expect(idea(id)).toEqual({ status: 'done', note: 'later', done_at: doneAt });
+
+    // The update itself failing also leaves nothing behind.
+    db.exec('DROP TRIGGER fail_history');
+    db.exec("CREATE TRIGGER fail_update BEFORE UPDATE ON ideas BEGIN SELECT RAISE(ABORT, 'forced failure'); END");
+    await expectRefused({ status: 'in_progress', note: 'x' });
+    db.exec('DROP TRIGGER fail_update');
+
+    // Valid saves and public posting keep working afterwards.
+    expect((await setStatus(id, { status: 'planned', note: 'later' })).status).toBe(200);
+    expect(idea(id)).toEqual({ status: 'planned', note: 'later', done_at: null });
+    expect(history()).toHaveLength(2);
+    expect(await postIdea('After')).toBeGreaterThan(id);
+  });
+
   it('is not counted by the sign-up and sign-in attempt limit', async () => {
     const id = await postIdea();
     for (let i = 0; i < 25; i++) expect((await setStatus(id, { status: 'planned' })).status).toBe(200);
