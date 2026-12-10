@@ -245,6 +245,17 @@ export function initAdminPage(doc, fetchImpl) {
     m.confirm.focus();
   }
 
+  // While an idea's merge is out, its choice, Merge…, Merge and Cancel are all
+  // locked, so the confirmation on screen always names the target that was sent.
+  const isPending = (m) => m.confirm.dataset.pending === 'true';
+  function lockChoice(m, locked) {
+    const none = m.select.options.length <= 1;
+    m.select.disabled = locked || none;
+    m.open.disabled = locked || none;
+    m.go.disabled = locked;
+    m.cancel.disabled = locked;
+  }
+
   // A merged idea leaves the list and every merge choice; a choice that
   // pointed at it is dropped, along with any confirmation that named it.
   function removeMerged(dupId) {
@@ -252,21 +263,22 @@ export function initAdminPage(doc, fetchImpl) {
     for (const li of list.children) {
       const m = mergeParts(li.querySelector('.admin-merge'));
       for (const option of [...m.select.options]) if (option.value === String(dupId)) option.remove();
+      // An idea with its own merge out keeps its locked controls and its
+      // confirmation; they are settled when that request answers.
+      if (isPending(m)) continue;
       if (m.select.value === '' && !m.confirm.hidden) hideConfirm(m);
-      const none = m.select.options.length <= 1;
-      m.select.disabled = none;
-      m.open.disabled = none;
+      lockChoice(m, false);
     }
     doc.getElementById('admin-ideas-empty').hidden = list.children.length > 0;
   }
 
   async function confirmMerge(m) {
-    if (m.go.disabled) return;
+    if (isPending(m) || m.go.disabled) return;
     const into = Number(m.confirm.dataset.into);
     if (!into) return;
     setText(m.fail, '');
-    m.go.disabled = true;
-    m.cancel.disabled = true;
+    m.confirm.dataset.pending = 'true';
+    lockChoice(m, true);
     m.go.textContent = MERGING_LABEL;
     let merged = false;
     try {
@@ -300,9 +312,11 @@ export function initAdminPage(doc, fetchImpl) {
         setText(m.fail, MERGE_FAILED_MESSAGE);
       }
     } finally {
-      m.go.disabled = false;
-      m.cancel.disabled = false;
+      delete m.confirm.dataset.pending;
+      lockChoice(m, false);
       m.go.textContent = 'Merge';
+      // The kept idea may have been merged away while this request was out.
+      if (!merged && !itemById(into)) hideConfirm(m);
     }
     if (merged) await refreshHistory();
   }
@@ -312,6 +326,7 @@ export function initAdminPage(doc, fetchImpl) {
     const box = button?.closest('.admin-merge');
     if (!box) return;
     const m = mergeParts(box);
+    if (isPending(m)) return;
     if (button === m.open) {
       doc.getElementById('admin-merged').textContent = '';
       openConfirm(m);
@@ -331,7 +346,7 @@ export function initAdminPage(doc, fetchImpl) {
     if (event.target.closest?.('.admin-merge')) {
       // Changing the choice withdraws a confirmation and clears old messages.
       const m = mergeParts(event.target.closest('.admin-merge'));
-      if (event.target === m.select && !m.go.disabled) {
+      if (event.target === m.select && !isPending(m)) {
         hideConfirm(m);
         clearMergeMessages(m);
       }

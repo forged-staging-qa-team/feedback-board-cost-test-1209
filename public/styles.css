@@ -192,11 +192,13 @@ select[aria-invalid="true"] { border-color: var(--danger); }
 .admin-merge { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 2px solid var(--border); }
 .admin-merge .field { margin-bottom: var(--space-2); }
 .admin-merged { margin: 0 0 var(--space-2); }
-.admin-merged:empty { display: none; }
 .merge-confirm { margin-top: var(--space-3); padding: var(--space-3); background: var(--bg); border: 2px solid var(--border); border-radius: var(--radius); }
 .merge-confirm p { margin: 0 0 var(--space-3); }
 .merge-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .admin-merge .error { margin-top: var(--space-2); }
+/* Disabled merge buttons (Cancel while a merge is out, Merge… with no idea left)
+   keep the shared disabled look: white text on the muted gray. */
+.admin-merge button.secondary:disabled { color: var(--accent-text); background: var(--muted); border-color: var(--muted); }
 .history-title, .history-change, .admin-list .posted { display: block; }
 .history-line { display: block; white-space: pre-wrap; } /* keep note spacing and line breaks visible */
 .admin-list .posted { margin-top: var(--space-1); font-size: 0.875rem; color: var(--muted); }
