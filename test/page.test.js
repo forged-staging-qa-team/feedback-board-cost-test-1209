@@ -1679,20 +1679,72 @@ describe('sort switch', () => {
     // Finding 2: disabling the focused Post idea button drops focus to the
     // page in browsers (jsdom does not, so the test blurs it the same way).
     describe('posting from the focused Post idea button', () => {
+      // Chromium drops focus from a button the moment it is disabled; jsdom
+      // does not, so the button is made to do the same here.
+      const blurWhenDisabled = (button) => {
+        const own = Object.getOwnPropertyDescriptor(win().HTMLButtonElement.prototype, 'disabled');
+        Object.defineProperty(button, 'disabled', {
+          configurable: true,
+          get() { return own.get.call(this); },
+          set(value) {
+            if (value && doc.activeElement === this) this.blur();
+            own.set.call(this, value);
+          },
+        });
+      };
       const sendFromButton = async () => {
         if (!scrolls) stubScroll();
+        blurWhenDisabled($('submit'));
         type('title', 'Mine');
         type('description', 'd');
         $('submit').focus();
         $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
-        // jsdom does not blur a disabled button: drop focus as Chromium does.
         expect($('submit').disabled).toBe(true);
-        $('submit').disabled = false;
-        $('submit').blur();
-        $('submit').disabled = true;
-        expect(doc.activeElement === doc.body).toBe(true);
         await flush();
       };
+
+      it('keeps keyboard focus in the form while the post is out', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        expect($('submit').disabled).toBe(true);
+        expect(doc.activeElement === doc.body).toBe(false);
+        expect($('idea-form').contains(doc.activeElement)).toBe(true);
+        expect(posts).toHaveLength(1);
+        answer(posts[0], 201, mine());
+        await flush();
+        expect(doc.activeElement).toBe($('submit'));
+      });
+
+      it('a second Enter while the post is out sends nothing more', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        $('idea-form').dispatchEvent(new (win().Event)('submit', { bubbles: true, cancelable: true }));
+        await flush();
+        expect(posts).toHaveLength(1);
+        answer(posts[0], 201, mine());
+        await flush();
+        expect($('ideas-list').querySelectorAll('li[data-id="9"]')).toHaveLength(1);
+      });
+
+      it('a failed post keeps focus in the form throughout and gives it back to the button', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        expect($('idea-form').contains(doc.activeElement)).toBe(true);
+        answer(posts[0], 500, {});
+        await flush();
+        expect(doc.activeElement).toBe($('submit'));
+        expect($('form-announce').textContent).toBe('');
+      });
+
+      it('focus moved by the visitor from the form to the page while posting is not pulled back', async () => {
+        await loaded(null, LIST);
+        await sendFromButton();
+        doc.activeElement.blur();
+        expect(doc.activeElement === doc.body).toBe(true);
+        answer(posts[0], 201, mine());
+        await flush();
+        expect(doc.activeElement === doc.body).toBe(true);
+      });
 
       it('a successful post gives focus back to the button', async () => {
         await loaded(null, LIST);
