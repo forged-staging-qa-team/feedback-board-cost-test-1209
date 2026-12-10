@@ -3,13 +3,13 @@ import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { auth0Cookie } from './helpers/auth0-session.js';
+import { auth0Cookie, testAuth0 } from './helpers/auth0-session.js';
 import { NOTE_MAX, STATUSES, validateStatus } from '../public/status.js';
 
 let db, app, admin, other;
 beforeEach(async () => {
   db = openDatabase(':memory:');
-  app = createApp({ db });
+  app = createApp({ db, auth0: testAuth0() });
   await signUp('admin@example.com');
   other = await signUp('other@example.com');
   setAdmin(db, 'admin@example.com', 'auth0|' + 'admin@example.com');

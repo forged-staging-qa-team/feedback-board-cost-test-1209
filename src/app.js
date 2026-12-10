@@ -228,8 +228,13 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 
   const findUser = db?.prepare('SELECT id, email, password_hash, is_admin FROM users WHERE email_fold(email) = email_fold(?)');
   const insertUser = db?.prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)');
 
+  // Admin rights need Auth0 to be set up: without it nobody is admin, even with
+  // an Auth0 session started while the settings were there.
+  const authConfigured = () => Boolean(db && auth0?.isConfigured);
+  const loadUser = db ? attachUser(db, { adminEnabled: authConfigured }) : null;
+
   // Later features read the signed-in user ({ id, email } or null) from req.user.
-  if (db) app.use('/api', attachUser(db));
+  if (db) app.use('/api', loadUser);
 
   // The 10 kb cap applies to the bytes as they arrive, whatever the
   // Content-Type, charset or Content-Encoding: the body is measured before
@@ -517,8 +522,6 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 
   const notSetUp = (res) =>
     authPage(res, 503, 'Admin sign-in', "Admin sign-in isn't set up yet. The site owner needs to add the Auth0 settings.");
   const signInFailed = (res, status = 400) => authPage(res, status, 'Sign-in failed', 'Sign-in failed or expired. Start again.');
-  const authConfigured = () => Boolean(db && auth0?.isConfigured);
-
   app.get('/auth/login', (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
@@ -586,7 +589,7 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 
   // Admin page, also before the static files. attachUser only runs on /api, so
   // it runs here too. The page lists every idea and the whole history, so only
   // the admin's branch reads them.
-  app.get('/admin', db ? attachUser(db) : [], (req, res, next) => {
+  app.get('/admin', loadUser ?? [], (req, res, next) => {
     res.set('Cache-Control', 'no-store').type('html');
     if (!req.user) return res.status(401).send(renderAdminDenied(401));
     if (!req.user.isAdmin) return res.status(403).send(renderAdminDenied(403));

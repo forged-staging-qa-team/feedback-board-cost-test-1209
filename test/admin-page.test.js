@@ -6,7 +6,7 @@ import { renderAdminPage } from '../src/admin.js';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { auth0Cookie } from './helpers/auth0-session.js';
+import { auth0Cookie, testAuth0 } from './helpers/auth0-session.js';
 import { initAdminPage } from '../public/admin.js';
 import { historyDateLabel, describeChange } from '../public/admin-history.js';
 
@@ -19,7 +19,7 @@ const entry = { id: 1, idea_id: 1, idea_title: 'Dark <b>mode</b>', kind: 'status
 // Renders the real admin page for one idea, then wires the script to it.
 async function setup(routes) {
   const db = openDatabase(':memory:');
-  const app = createApp({ db });
+  const app = createApp({ db, auth0: testAuth0() });
   id = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
   const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
   const up = await own(request(app).post('/api/signup')).send({ email: 'ada@example.com', password: 'correct horse' });
@@ -617,7 +617,7 @@ describe('changer emails that look like HTML', () => {
   // through the API and returns the page /admin renders for it.
   async function adminWith(email) {
     const db = openDatabase(':memory:');
-    const app = createApp({ db });
+    const app = createApp({ db, auth0: testAuth0() });
     const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
     const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
     const up = await own(request(app).post('/api/signup')).send({ email, password: 'correct horse' });
@@ -675,7 +675,7 @@ describe('changer emails that look like HTML', () => {
 describe('History after the admin is linked to an Auth0 user id', () => {
   it('still shows the admin email on changes saved before and after linking, and after admin moves', async () => {
     const db = openDatabase(':memory:');
-    const app = createApp({ db });
+    const app = createApp({ db, auth0: testAuth0() });
     const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
     const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
     const signUp = async (email, sub) => {
