@@ -40,7 +40,7 @@ describe('users and sessions', () => {
     old.close();
     openDatabase(f).close();
     const db = openDatabase(f);
-    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01' }]);
+    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null }]);
     const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(['users', 'sessions']));
     expect(db.prepare('PRAGMA index_info(sessions_expires_at)').all().map((c) => c.name)).toEqual(['expires_at']);
@@ -222,7 +222,7 @@ describe('admin flag', () => {
     ]);
     first.close();
     const db = openDatabase(f);
-    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01' }]);
+    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null }]);
     expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04' }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
@@ -256,15 +256,15 @@ describe('admin flag', () => {
     expect(res.status).toBe(201);
     expect(db.prepare('SELECT is_admin FROM users').get().is_admin).toBe(0);
   });
-  it('upgrades an old file idempotently and defaults new ideas', async () => {
-    const { DatabaseSync } = await import('node:sqlite');
+  it('upgrades an old file idempotently and defaults new ideas', () => {
+    const DatabaseSync = process.getBuiltinModule('node:sqlite').DatabaseSync;
     const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'old.db');
     const old = new DatabaseSync(f);
     old.exec("CREATE TABLE ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL); INSERT INTO ideas (title, description, created_at) VALUES ('a','b','2024-01-01T00:00:00.000Z')");
     old.close();
     openDatabase(f).close();
     const db = openDatabase(f);
-    expect(db.prepare('SELECT * FROM ideas').all()).toEqual([
+    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([
       { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null },
     ]);
     db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('c','d','x')").run();
