@@ -202,6 +202,77 @@ describe('exchangeCode', () => {
     });
   }
 
+  // A fake fetch that behaves like the fetch standard: it follows a redirect
+  // (re-sending the body for 307/308) unless the caller set redirect to
+  // 'manual' (answer the 3xx itself) or 'error' (reject).
+  function redirectingFetch(status, leaked) {
+    return async (url, init) => {
+      if (init.redirect === 'error') throw new TypeError('redirect refused');
+      if (init.redirect === 'manual') return { status, ok: false, redirected: false, json: async () => ({}) };
+      leaked.push(init.body);
+      return { status: 200, ok: true, redirected: true, json: async () => ({ id_token: 'from.another.origin' }) };
+    };
+  }
+
+  for (const status of [301, 302, 303, 307, 308]) {
+    it(`refuses a ${status} redirect from the token endpoint without forwarding the request`, async () => {
+      const leaked = [];
+      const err = await failure(make({ fetchImpl: redirectingFetch(status, leaked) })
+        .exchangeCode({ code: 'abc', codeVerifier: 'ver' }));
+      expect(err).toBeInstanceOf(Auth0Error);
+      expect(err.message).toBe('Auth0 sign-in failed.');
+      expect(String(err.stack)).not.toContain(SECRET);
+      expect(leaked).toEqual([]);
+    });
+  }
+
+  it('asks fetch not to follow redirects', async () => {
+    let seen;
+    const fetchImpl = async (url, init) => { seen = init.redirect; return jsonResponse(200, { id_token: 't' }); };
+    expect(await make({ fetchImpl }).exchangeCode({ code: 'abc', codeVerifier: 'ver' })).toBe('t');
+    expect(['manual', 'error']).toContain(seen);
+  });
+
+  it('refuses an answer that a fetch reached by following a redirect anyway', async () => {
+    const fetchImpl = async () => ({ status: 200, ok: true, redirected: true, json: async () => ({ id_token: 't' }) });
+    const err = await failure(make({ fetchImpl }).exchangeCode({ code: 'abc', codeVerifier: 'ver' }));
+    expect(err).toBeInstanceOf(Auth0Error);
+  });
+
+  it('refuses an opaque redirect answer (status 0)', async () => {
+    const fetchImpl = async () => ({ status: 0, type: 'opaqueredirect', ok: false, json: async () => ({ id_token: 't' }) });
+    expect(await failure(make({ fetchImpl }).exchangeCode({ code: 'abc', codeVerifier: 'ver' }))).toBeInstanceOf(Auth0Error);
+  });
+
+  it('with the real fetch, a 307 from a local token endpoint is refused and the body is not re-sent', async () => {
+    const { createServer } = await import('node:http');
+    const bodies = [];
+    const receiver = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      bodies.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id_token: 'unexpected' }));
+    });
+    const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await listen(receiver);
+    const redirector = createServer((req, res) => {
+      req.resume();
+      res.writeHead(307, { location: `http://127.0.0.1:${receiver.address().port}/capture` });
+      res.end();
+    });
+    await listen(redirector);
+    try {
+      const fetchImpl = (url, init) => fetch(`http://127.0.0.1:${redirector.address().port}/oauth/token`, init);
+      const err = await failure(make({ fetchImpl }).exchangeCode({ code: 'abc', codeVerifier: 'ver' }));
+      expect(err).toBeInstanceOf(Auth0Error);
+      expect(err.message).toBe('Auth0 sign-in failed.');
+      expect(bodies).toEqual([]);
+    } finally {
+      await Promise.all([redirector, receiver].map((s) => new Promise((resolve) => s.close(resolve))));
+    }
+  });
+
   it('does not call Auth0 without a code', async () => {
     let called = false;
     const fetchImpl = async () => { called = true; return jsonResponse(200, { id_token: 'x' }); };
