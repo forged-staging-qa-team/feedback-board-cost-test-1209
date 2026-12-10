@@ -10,49 +10,101 @@ beforeEach(() => {
   ins.run('bob@example.com');
 });
 const admins = () => db.prepare('SELECT email FROM users WHERE is_admin = 1').all().map((r) => r.email);
+const subs = () => Object.fromEntries(db.prepare('SELECT email, auth0_sub FROM users ORDER BY id').all().map((r) => [r.email, r.auth0_sub]));
 const count = () => db.prepare('SELECT COUNT(*) c FROM users').get().c;
 
+const ADA = 'auth0|ada1';
+const BOB = 'auth0|bob1';
+
 describe('setAdmin', () => {
-  it('makes the account admin when the email is given in another letter case', () => {
-    expect(setAdmin(db, 'ADA@example.COM')).toEqual({ ok: true, email: 'Ada@Example.com' });
+  it('makes the account admin when the email is given in another letter case, storing the trimmed id', () => {
+    expect(setAdmin(db, 'ADA@example.COM', `  ${ADA}  `)).toEqual({ ok: true, email: 'Ada@Example.com', auth0Sub: ADA });
     expect(admins()).toEqual(['Ada@Example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': ADA, 'bob@example.com': null });
   });
   it('matches non-ASCII emails in any letter case', () => {
     db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('Émile@example.com', 'h', 'now')").run();
-    expect(setAdmin(db, 'éMILE@example.com').ok).toBe(true);
+    expect(setAdmin(db, 'éMILE@example.com', 'auth0|e').ok).toBe(true);
     expect(admins()).toEqual(['Émile@example.com']);
   });
-  it('moves admin to a second email, leaving only that account admin', () => {
-    setAdmin(db, 'ada@example.com');
-    expect(setAdmin(db, 'bob@example.com').ok).toBe(true);
+  it('moves admin and the link to a second account, clearing the old one', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    expect(setAdmin(db, 'bob@example.com', BOB).ok).toBe(true);
     expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
   });
-  it('is safe to repeat for the same account', () => {
-    setAdmin(db, 'ada@example.com');
-    expect(setAdmin(db, 'ada@example.com').ok).toBe(true);
+  it('is safe to repeat with identical arguments', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    expect(setAdmin(db, 'ada@example.com', ADA).ok).toBe(true);
     expect(admins()).toEqual(['Ada@Example.com']);
+    expect(subs()['Ada@Example.com']).toBe(ADA);
+  });
+  it('changes the id when run again for the same account with a new one', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    expect(setAdmin(db, 'ada@example.com', 'auth0|new').ok).toBe(true);
+    expect(subs()['Ada@Example.com']).toBe('auth0|new');
   });
   it.each([[undefined], [''], ['   ']])('refuses a missing email (%j) and changes nothing', (email) => {
-    setAdmin(db, 'bob@example.com');
-    const res = setAdmin(db, email);
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, email, ADA);
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/Usage/);
     expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()['bob@example.com']).toBe(BOB);
     expect(count()).toBe(2);
   });
-  it('refuses an email with no account, creates none and keeps the current admin', () => {
-    setAdmin(db, 'bob@example.com');
-    const res = setAdmin(db, 'nobody@example.com');
+  it.each([[undefined], [''], ['   '], [42]])('refuses a missing id (%j) and changes nothing', (id) => {
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, 'ada@example.com', id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/Usage/);
+    expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
+  });
+  it('accepts an id of 255 characters and refuses 256', () => {
+    expect(setAdmin(db, 'ada@example.com', 'a'.repeat(255)).ok).toBe(true);
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, 'ada@example.com', 'a'.repeat(256));
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/1 to 255/);
+    expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
+  });
+  it.each([['auth0|a\nb'], ['auth0|a\u0000b'], ['a\u007fb']])('refuses an id with control characters (%j)', (id) => {
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, 'ada@example.com', id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/control/);
+    expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()['Ada@Example.com']).toBeNull();
+  });
+  it('refuses an email with no account, creates none and keeps the current admin and link', () => {
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, 'nobody@example.com', 'auth0|x');
     expect(res.ok).toBe(false);
     expect(res.error).toContain('nobody@example.com');
     expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()['bob@example.com']).toBe(BOB);
     expect(count()).toBe(2);
+    expect(db.isTransaction).toBe(false);
   });
-  it('rolls back the clearing if setting fails, so the admin stays', () => {
-    setAdmin(db, 'bob@example.com');
-    db.exec('CREATE TRIGGER fail_set BEFORE UPDATE OF is_admin ON users WHEN NEW.is_admin = 1 BEGIN SELECT RAISE(ABORT, \'boom\'); END');
-    expect(() => setAdmin(db, 'ada@example.com')).toThrow(/boom/);
+  it('refuses an id already stored on a different account and keeps the current admin and link', () => {
+    setAdmin(db, 'bob@example.com', BOB);
+    db.prepare("UPDATE users SET auth0_sub = 'auth0|other' WHERE email = 'Ada@Example.com'").run();
+    const res = setAdmin(db, 'ada@example.com', BOB);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain(BOB);
+    expect(res.error).toContain('bob@example.com');
     expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': 'auth0|other', 'bob@example.com': BOB });
+    expect(db.isTransaction).toBe(false);
+  });
+  it('rolls back the clearing if setting fails, so the admin and link stay', () => {
+    setAdmin(db, 'bob@example.com', BOB);
+    db.exec('CREATE TRIGGER fail_set BEFORE UPDATE OF is_admin ON users WHEN NEW.is_admin = 1 BEGIN SELECT RAISE(ABORT, \'boom\'); END');
+    expect(() => setAdmin(db, 'ada@example.com', ADA)).toThrow(/boom/);
+    expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
     expect(db.isTransaction).toBe(false);
   });
 });
@@ -62,10 +114,10 @@ describe('runCli', () => {
     const out = { log: [], error: [] };
     return { out, io: { log: (m) => out.log.push(m), error: (m) => out.error.push(m) } };
   };
-  it('prints which account is now admin and returns 0', () => {
+  it('prints the account email and Auth0 user id and returns 0', () => {
     const { out, io } = capture();
-    expect(runCli(db, ['bob@example.com'], io)).toBe(0);
-    expect(out.log).toEqual(['bob@example.com is now the admin.']);
+    expect(runCli(db, ['bob@example.com', ` ${BOB} `], io)).toBe(0);
+    expect(out.log).toEqual([`bob@example.com is now the admin, linked to the Auth0 user id ${BOB}.`]);
     expect(out.error).toEqual([]);
   });
   it('prints an error and returns non-zero with no email', () => {
@@ -74,12 +126,27 @@ describe('runCli', () => {
     expect(out.error.join()).toMatch(/Usage/);
     expect(admins()).toEqual([]);
   });
-  it('prints an error and returns non-zero for an unknown email', () => {
-    setAdmin(db, 'ada@example.com');
+  it('prints an error and returns non-zero with no id', () => {
     const { out, io } = capture();
-    expect(runCli(db, ['nobody@example.com'], io)).toBe(1);
+    expect(runCli(db, ['bob@example.com'], io)).toBe(1);
+    expect(out.error.join()).toMatch(/Usage: npm run set-admin -- <email> <auth0-user-id>/);
+    expect(admins()).toEqual([]);
+    expect(out.log).toEqual([]);
+  });
+  it('prints an error and returns non-zero for an unknown email', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    const { out, io } = capture();
+    expect(runCli(db, ['nobody@example.com', BOB], io)).toBe(1);
     expect(out.error.join()).toMatch(/No account/);
     expect(admins()).toEqual(['Ada@Example.com']);
+    expect(subs()['Ada@Example.com']).toBe(ADA);
     expect(count()).toBe(2);
+  });
+  it('prints an error and returns non-zero for an id held by another account', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    const { out, io } = capture();
+    expect(runCli(db, ['bob@example.com', ADA], io)).toBe(1);
+    expect(out.error.join()).toMatch(/already linked/);
+    expect(admins()).toEqual(['Ada@Example.com']);
   });
 });
