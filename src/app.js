@@ -148,10 +148,18 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
      VALUES (?, 'status', ?, ?, ?, ?, ?)`,
   );
   const listHistory = db?.prepare(
-    `SELECT h.id, h.idea_id, i.title AS idea_title, h.kind, h.from_status, h.to_status, h.from_note, h.to_note, h.created_at
-       FROM idea_history h JOIN ideas i ON i.id = h.idea_id
+    `SELECT h.id, h.idea_id, i.title AS idea_title, h.kind, h.from_status, h.to_status, h.from_note, h.to_note, h.created_at,
+            h.into_idea_id, k.title AS into_idea_title
+       FROM idea_history h JOIN ideas i ON i.id = h.idea_id LEFT JOIN ideas k ON k.id = h.into_idea_id
       ORDER BY h.created_at DESC, h.id DESC`,
   );
+  const findMergeIdea = db?.prepare('SELECT id, merged_into FROM ideas WHERE id = ?');
+  const copyVotes = db?.prepare('INSERT OR IGNORE INTO votes (user_id, idea_id, created_at) SELECT user_id, ?, created_at FROM votes WHERE idea_id = ?');
+  const deleteIdeaVotes = db?.prepare('DELETE FROM votes WHERE idea_id = ?');
+  const repointMerged = db?.prepare('UPDATE ideas SET merged_into = ? WHERE merged_into = ?');
+  const markMerged = db?.prepare('UPDATE ideas SET merged_into = ? WHERE id = ?');
+  const insertMergeHistory = db?.prepare("INSERT INTO idea_history (idea_id, kind, created_at, into_idea_id) VALUES (?, 'merge', ?, ?)");
+  const countVotes = db?.prepare('SELECT COUNT(*) AS votes FROM votes WHERE idea_id = ?');
   const listAdminIdeas = db?.prepare('SELECT id, title, status, note FROM ideas WHERE merged_into IS NULL ORDER BY created_at DESC, id DESC');
   const listDone = db?.prepare(
     "SELECT id, title, note, done_at FROM ideas WHERE status = 'done' AND done_at IS NOT NULL ORDER BY done_at DESC, id DESC",
@@ -336,9 +344,52 @@ export function createApp({ db, attemptLimit, siteSettings } = {}) {
     }
   });
 
+  // Merge a duplicate (:id) into a kept idea ({ into }). Same guard chain as
+  // the status route, never counted by the attempt limit. The existence and
+  // merged checks, the vote move and the history insert share one
+  // transaction, so racing merges cannot both succeed or form a chain. The
+  // answer carries no voter ids or emails.
+  const positiveId = (value) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null);
+  app.post('/api/admin/ideas/:id/merge', accountPost, requireAdmin, (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const dupId = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+      const keptId = positiveId(req.body?.into);
+      if (dupId === null || !Number.isSafeInteger(dupId) || keptId === null) return res.status(404).json({ error: 'That idea does not exist.' });
+      if (dupId === keptId) return res.status(400).json({ error: 'An idea cannot be merged into itself.' });
+
+      let refusal = null;
+      let votes = 0;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const dup = findMergeIdea.get(dupId);
+        const kept = findMergeIdea.get(keptId);
+        if (!dup || !kept) refusal = [404, 'That idea does not exist.'];
+        else if (dup.merged_into !== null) refusal = [409, 'That idea was already merged.'];
+        else if (kept.merged_into !== null) refusal = [409, 'Pick an idea that has not been merged.'];
+        else {
+          copyVotes.run(keptId, dupId);
+          deleteIdeaVotes.run(dupId);
+          repointMerged.run(keptId, dupId);
+          markMerged.run(keptId, dupId);
+          insertMergeHistory.run(dupId, new Date().toISOString(), keptId);
+          votes = Number(countVotes.get(keptId).votes);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      if (refusal) return res.status(refusal[0]).json({ error: refusal[1] });
+      res.json({ id: dupId, into: keptId, votes });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get('/api/admin/history', requireAdmin, (req, res, next) => {
     try {
-      res.set('Cache-Control', 'no-store').json(listHistory.all().map((row) => ({ ...row, id: Number(row.id), idea_id: Number(row.idea_id) })));
+      res.set('Cache-Control', 'no-store').json(listHistory.all().map((row) => ({ ...row, id: Number(row.id), idea_id: Number(row.idea_id), into_idea_id: row.into_idea_id === null ? null : Number(row.into_idea_id) })));
     } catch (err) {
       next(err);
     }
