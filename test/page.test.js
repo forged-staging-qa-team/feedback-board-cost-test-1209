@@ -1513,7 +1513,18 @@ describe('sort switch', () => {
     const stubScroll = () => {
       scrolls = [];
       stops = [];
-      win().HTMLElement.prototype.scrollIntoView = function scrollIntoView(arg) { scrolls.push({ id: this.dataset.id, arg }); };
+      // Each scroll records what sits above the list at that moment, since a
+      // change there after the scroll is aimed pushes the card off target.
+      win().HTMLElement.prototype.scrollIntoView = function scrollIntoView(arg) {
+        scrolls.push({
+          id: this.dataset.id,
+          arg,
+          announce: $('form-announce').textContent,
+          button: $('submit').textContent,
+          loadingHidden: $('ideas-loading').hidden,
+          count: $('ideas-count').hidden ? null : $('ideas-count').textContent,
+        });
+      };
       win().scrollTo = (arg) => { stops.push(arg); };
     };
 
@@ -1659,6 +1670,58 @@ describe('sort switch', () => {
       expect(live.getAttribute('role')).toBe('status');
       expect(live.children).toHaveLength(0);
       expect(live.closest('#idea-form')).not.toBeNull();
+    });
+
+    // Finding 5: the scroll is aimed only after everything the post changes
+    // above the list (the live message, the button label) is in place, so the
+    // card is not pushed off screen once the scroll ends.
+    describe('the scroll is aimed after the page above the list has settled', () => {
+      it('after a post: the live message and button label are already set', async () => {
+        await loaded(null, LIST);
+        await post(mine());
+        expect(scrolls).toHaveLength(1);
+        expect(scrolls[0].announce).toBe('Idea posted.');
+        expect(scrolls[0].button).toBe('Post idea');
+      });
+
+      it('after a second post: the message cleared on submit is set again before the scroll', async () => {
+        await loaded(null, LIST);
+        await post(mine());
+        await post(mine(10, '2020-04-21T12:00:00.000Z'));
+        expect(scrolls).toHaveLength(2);
+        expect(scrolls[1].id).toBe('10');
+        expect(scrolls[1].announce).toBe('Idea posted.');
+        expect(scrolls[1].button).toBe('Post idea');
+      });
+
+      it('with reduced motion: the message is set before the instant scroll too', async () => {
+        await loaded(null, LIST);
+        win().matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+        await post(mine());
+        expect(scrolls[0].arg.behavior).toBe('auto');
+        expect(scrolls[0].announce).toBe('Idea posted.');
+      });
+
+      it('when a load answer scrolls to the post again: the count replaces the loading message first', async () => {
+        start();
+        answer(me[0], 200, { email: null });
+        await flush();
+        win().innerHeight = 768;
+        win().HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+          const li = this.closest('li');
+          const index = li?.parentNode ? [...li.parentNode.children].indexOf(li) : 0;
+          const top = 900 + index * 400;
+          return { top, bottom: top + 50, left: 0, right: 100, width: 100, height: 50, x: 0, y: top };
+        };
+        await post(mine());
+        expect(scrolls[0].loadingHidden).toBe(false);
+        answer(lists[0], 200, LIST);
+        await flush();
+        expect(scrolls).toHaveLength(2);
+        expect(scrolls[1].loadingHidden).toBe(true);
+        expect(scrolls[1].count).toBe('5 ideas');
+        expect(scrolls[1].announce).toBe('Idea posted.');
+      });
     });
 
     it('does not scroll smoothly when the visitor asked for reduced motion', async () => {
