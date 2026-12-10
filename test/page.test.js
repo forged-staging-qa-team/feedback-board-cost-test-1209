@@ -2643,3 +2643,142 @@ describe('account bar', () => {
     expect((await agent.get('/api/me')).body).toEqual({ email: 'z@example.com', admin: false });
   });
 });
+
+describe('admin link in the account bar', () => {
+  const win = () => doc.defaultView;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const link = () => $('admin-link');
+  const shown = () => !link().hidden;
+  const idea = { id: 1, title: 'One', description: 'd', created_at: '2020-04-15T12:00:00.000Z', votes: 0, voted: false };
+  let held;
+  let signInBody;
+
+  // Every /api/me answer waits for the test (held.me[i]); sign-in answers with signInBody.
+  async function start({ me, wait = true, vote } = {}) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    held = { me: [] };
+    signInBody = { email: 'a@b.co', admin: true };
+    fetchMock = vi.fn((url) => {
+      if (url === '/api/me') {
+        if (me) return reply(200, me)();
+        return new Promise((resolve) => held.me.push(resolve));
+      }
+      if (url === '/api/signin') return reply(200, signInBody)();
+      if (url === '/api/signup') return reply(201, signInBody)();
+      if (url === '/api/signout') return reply(204, {})();
+      if (url === '/api/ideas?sort=votes') return reply(200, [idea])();
+      if (/\/vote$/.test(url)) return vote();
+      return reply(500, {})();
+    });
+    initIdeaForm(doc, fetchMock);
+    initIdeaList(doc, fetchMock);
+    const bar = initAccountBar(doc, fetchMock);
+    if (wait) {
+      await bar.ready;
+      await flush();
+    }
+    return bar;
+  }
+  async function signIn(mode = 'sign-in-button') {
+    $(mode).click();
+    $('account-email-input').value = 'a@b.co';
+    $('account-password').value = 'longenough1';
+    $('account-form').dispatchEvent(new (win().Event)('submit', { cancelable: true }));
+    await flush();
+  }
+
+  it('is a plain same-tab link to /admin, hidden by the hidden attribute until the bar says admin', async () => {
+    await start({ me: { email: null } });
+    expect(link().tagName).toBe('A');
+    expect(link().getAttribute('href')).toBe('/admin');
+    expect(link().textContent).toBe('Admin');
+    expect(link().hasAttribute('target')).toBe(false);
+    expect($('account-signed-in').contains(link())).toBe(true);
+    expect(link().hasAttribute('hidden')).toBe(true);
+  });
+
+  it('is hidden while the first /api/me answer is pending', async () => {
+    await start({ wait: false });
+    expect(shown()).toBe(false);
+  });
+
+  it('is hidden when signed out', async () => {
+    await start({ me: { email: null, admin: true } });
+    expect(shown()).toBe(false);
+  });
+
+  it('is hidden for a signed-in account that is not admin', async () => {
+    await start({ me: { email: 'a@b.co', admin: false } });
+    expect($('account-signed-in').hidden).toBe(false);
+    expect(shown()).toBe(false);
+  });
+
+  it.each([['missing', undefined], ['a string', 'true'], ['a number', 1], ['null', null]])('counts %s admin as not admin', async (_, admin) => {
+    await start({ me: { email: 'a@b.co', admin } });
+    expect(shown()).toBe(false);
+    signInBody = { email: 'c@d.co', admin };
+    await start({ me: { email: null } });
+    signInBody = { email: 'c@d.co', admin };
+    await signIn();
+    expect($('account-signed-in').hidden).toBe(false);
+    expect(shown()).toBe(false);
+  });
+
+  it('is shown for the admin on page load, next to Sign out', async () => {
+    await start({ me: { email: 'a@b.co', admin: true } });
+    expect(shown()).toBe(true);
+    expect(link().nextElementSibling).toBe($('sign-out-button'));
+    expect(fetchMock.mock.calls.filter(([u]) => u === '/api/me')).toHaveLength(1);
+  });
+
+  it.each([['sign-in-button'], ['create-account-button']])('is shown right after the admin signs in or up (%s)', async (mode) => {
+    await start({ me: { email: null } });
+    await signIn(mode);
+    expect(shown()).toBe(true);
+    expect(fetchMock.mock.calls.filter(([u]) => u === '/api/me')).toHaveLength(1);
+  });
+
+  it('is hidden again after sign-out, and for a non-admin who signs in next', async () => {
+    await start({ me: { email: 'a@b.co', admin: true } });
+    $('sign-out-button').click();
+    await flush();
+    expect($('account-signed-out').hidden).toBe(false);
+    expect(shown()).toBe(false);
+    signInBody = { email: 'n@b.co', admin: false };
+    await signIn();
+    expect($('account-signed-in').hidden).toBe(false);
+    expect(shown()).toBe(false);
+  });
+
+  it('is hidden at once when a 401 ends the session', async () => {
+    await start({ me: { email: 'a@b.co', admin: true }, vote: reply(401, { error: 'Sign in to vote.' }) });
+    expect(shown()).toBe(true);
+    doc.querySelector('button.vote-button').click();
+    await flush();
+    expect($('account-signed-out').hidden).toBe(false);
+    expect(shown()).toBe(false);
+  });
+
+  it('a late /api/me answer from before a sign-out never shows it', async () => {
+    await start({ wait: false });
+    // Signed out by the visitor before the first answer: no link, then the late answer arrives.
+    $('sign-out-button').hidden = false;
+    $('sign-out-button').click();
+    await flush();
+    held.me[0]({ status: 200, json: () => Promise.resolve({ email: 'a@b.co', admin: true }) });
+    await flush();
+    expect($('account-signed-out').hidden).toBe(false);
+    expect(shown()).toBe(false);
+  });
+
+  it('a late /api/me answer from before a sign-in does not replace the newer state', async () => {
+    await start({ wait: false });
+    signInBody = { email: 'n@b.co', admin: false };
+    await signIn();
+    held.me[0]({ status: 200, json: () => Promise.resolve({ email: 'a@b.co', admin: true }) });
+    await flush();
+    expect($('account-email').textContent).toBe('n@b.co');
+    expect(shown()).toBe(false);
+  });
+});
