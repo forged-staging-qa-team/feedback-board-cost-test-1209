@@ -133,6 +133,35 @@ describe('createWeatherClient reading', () => {
     expect(Array.from(reading.description)).toHaveLength(MAX_DESCRIPTION_LENGTH);
   });
 
+  // Uppercasing can lengthen the first letter (ß -> SS, ŉ -> ʼN, ﬁ -> FI), so the
+  // cap must hold on the final, capitalized description.
+  it.each([
+    ['ß', 'SS'],
+    ['ŉ', 'ʼN'],
+    ['ﬁ', 'FI'],
+    ['a', 'A'],
+  ])('keeps the description within the cap when %s capitalizes to %s', async (first, upper) => {
+    const raw = first + 'a'.repeat(MAX_DESCRIPTION_LENGTH + 20);
+    const body = goodBody({ weather: [{ description: raw, icon: '01d' }] });
+    const { reading } = await clientWith(() => reply(200, body)).fetchCurrent();
+    const chars = Array.from(reading.description);
+    expect(chars).toHaveLength(MAX_DESCRIPTION_LENGTH);
+    expect(reading.description.startsWith(upper)).toBe(true);
+  });
+
+  it('keeps an exactly-at-cap description starting with ß within the cap', async () => {
+    const raw = 'ß' + 'a'.repeat(MAX_DESCRIPTION_LENGTH - 1);
+    const body = goodBody({ weather: [{ description: raw, icon: '01d' }] });
+    const { reading } = await clientWith(() => reply(200, body)).fetchCurrent();
+    expect(reading.description).toBe('SS' + 'a'.repeat(MAX_DESCRIPTION_LENGTH - 2));
+  });
+
+  it('still capitalizes a short description that lengthens', async () => {
+    const body = goodBody({ weather: [{ description: 'ßnow', icon: '13d' }] });
+    const { reading } = await clientWith(() => reply(200, body)).fetchCurrent();
+    expect(reading.description).toBe('SSnow');
+  });
+
   it('does not split a surrogate pair when capping', async () => {
     const body = goodBody({ name: '😀'.repeat(MAX_CITY_LENGTH + 1) });
     const { reading } = await clientWith(() => reply(200, body)).fetchCurrent();
@@ -232,6 +261,55 @@ describe('createWeatherClient failures', () => {
     const result = await clientWith(fetch).fetchCurrent();
     expect(result).toEqual({ ok: false, kind: 'network', status: 200 });
     expectSafe(result);
+  });
+
+  describe('releasing an answer that is not read', () => {
+    // A response whose body never ends unless canceled, recording what the client does.
+    const openBodyFetch = (status, type = 'basic') => {
+      const seen = { signal: undefined, cancel: vi.fn(() => Promise.resolve()), text: vi.fn() };
+      const fetch = vi.fn((_url, init) => {
+        seen.signal = init.signal;
+        seen.text.mockImplementation(() => Promise.resolve(JSON.stringify(goodBody())));
+        return Promise.resolve({ status, type, body: { cancel: seen.cancel }, text: seen.text });
+      });
+      return { fetch, seen };
+    };
+
+    it.each([503, 500, 401, 429, 302, 307])(
+      'cancels the body and aborts the request for status %i',
+      async (status) => {
+        vi.useFakeTimers();
+        const { fetch, seen } = openBodyFetch(status);
+        const result = await clientWith(fetch).fetchCurrent();
+        expect(result).toEqual({ ok: false, kind: 'http', status });
+        expect(seen.cancel).toHaveBeenCalledTimes(1);
+        expect(seen.signal.aborted).toBe(true);
+        expect(seen.text).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it('still fails safely when canceling the body throws or rejects', async () => {
+      const throwing = () =>
+        Promise.resolve({ status: 503, body: { cancel: () => { throw new Error(KEY); } } });
+      const rejecting = () =>
+        Promise.resolve({ status: 503, body: { cancel: () => Promise.reject(new Error(KEY)) } });
+      const getterThrows = () =>
+        Promise.resolve({ status: 503, get body() { throw new Error(KEY); } });
+      for (const fetch of [throwing, rejecting, getterThrows]) {
+        const result = await clientWith(fetch).fetchCurrent();
+        expect(result).toEqual({ ok: false, kind: 'http', status: 503 });
+        expectSafe(result);
+      }
+    });
+
+    it('reads a 200 answer normally without canceling it', async () => {
+      const { fetch, seen } = openBodyFetch(200);
+      const result = await clientWith(fetch).fetchCurrent();
+      expect(result.ok).toBe(true);
+      expect(seen.text).toHaveBeenCalledTimes(1);
+      expect(seen.cancel).not.toHaveBeenCalled();
+    });
   });
 
   describe('redirects', () => {
