@@ -218,3 +218,8 @@ select[aria-invalid="true"] { border-color: var(--danger); }
 .changelog-note { margin: 0 0 var(--space-2); white-space: pre-wrap; } /* keep line breaks */
 .changelog-date { margin: 0; font-size: 0.875rem; color: var(--muted); }
 .site-footer { display: flex; flex-wrap: wrap; column-gap: var(--space-3); }
+
+.status-line { margin: var(--space-2) 0 0; font-size: 0.9375rem; color: var(--text); }
+.status-line:empty { display: none; }
+.back-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+#clerk-sign-in { max-width: 100%; overflow-x: auto; }
