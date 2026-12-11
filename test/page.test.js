@@ -6,7 +6,7 @@ import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { postedLabel } from '../public/format.js';
 import { TITLE_MAX, DESCRIPTION_MAX } from '../public/validate.js';
-import { initIdeaForm, initIdeaList, initAccountBar, openSignInForm, isSignedIn, onUserChange } from '../public/app.js';
+import { startPage, initIdeaForm, initIdeaList, initAccountBar, openSignInForm, isSignedIn, onUserChange } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 
@@ -45,7 +45,14 @@ describe('GET /', () => {
     expect(ideaForm.querySelector('input[type=email], input[type=password]')).toBeNull();
     expect(d.getElementById('account-form').closest('#idea-form')).toBeNull();
     const bar = d.getElementById('account-bar');
-    expect(d.querySelector('h1').nextElementSibling).toBe(bar);
+    const weather = d.querySelector('h1').nextElementSibling;
+    expect(weather.id).toBe('weather');
+    expect(weather.tagName).toBe('P');
+    expect(weather.classList.contains('weather')).toBe(true);
+    expect(weather.hasAttribute('hidden')).toBe(true);
+    expect(weather.textContent).toBe('');
+    expect(weather.children).toHaveLength(0);
+    expect(weather.nextElementSibling).toBe(bar);
     expect(bar.querySelector('#sign-in-button').textContent).toBe('Sign in');
     expect(bar.querySelector('#create-account-button').textContent).toBe('Create account');
     for (const file of ['/app.js', '/styles.css', '/validate.js']) {
@@ -3068,5 +3075,57 @@ describe('status badge styling', () => {
     expect(rule('.ideas .status-note')).toContain('color: var(--muted)');
     expect(ratio('muted', 'surface')).toBeGreaterThanOrEqual(4.5);
     expect(rule('.ideas li')).toContain('overflow-wrap: anywhere');
+  });
+});
+
+describe('page start and the weather line', () => {
+  const idea = { id: 1, title: 'First idea', description: 'D', created_at: '2024-01-02 03:04:05', votes: 2, voted: false, status: 'under_review', note: '' };
+  const reading = { city: 'Berlin', temperature: 12.4, description: 'light rain', icon: '10d' };
+  const json = (status, body) => Promise.resolve({ status, ok: status < 300, json: () => Promise.resolve(body) });
+  const flushAll = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); };
+  function start(weather) {
+    const dom = new JSDOM(html);
+    doc = dom.window.document;
+    fetchMock = vi.fn((url) => {
+      if (String(url).startsWith('/api/ideas')) return json(200, [idea]);
+      if (url === '/api/me') return json(200, { email: 'me@example.com' });
+      if (url === '/api/weather') return weather();
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    startPage(doc, fetchMock);
+    return flushAll();
+  }
+  const urls = () => fetchMock.mock.calls.map((c) => String(c[0]));
+
+  it('requests /api/weather once, alongside the ideas and the account', async () => {
+    await start(() => json(200, reading));
+    expect(urls().filter((u) => u === '/api/weather')).toHaveLength(1);
+    expect(urls().some((u) => u.startsWith('/api/ideas'))).toBe(true);
+    expect(urls()).toContain('/api/me');
+  });
+
+  it('shows a good reading under the heading, with its icon and text', async () => {
+    await start(() => json(200, reading));
+    const line = $('weather');
+    expect(line.hidden).toBe(false);
+    expect(doc.querySelector('h1').nextElementSibling).toBe(line);
+    expect(line.querySelector('svg')).not.toBeNull();
+    expect(line.textContent).toBe('Berlin, 12°C, Light rain');
+  });
+
+  it.each([
+    ['never resolves', () => new Promise(() => {})],
+    ['rejects', () => Promise.reject(new Error('down'))],
+    ['answers 502', () => json(502, { error: 'x' })],
+  ])('still renders the list and account bar when the weather fetch %s, with no weather text', async (_n, weather) => {
+    await start(weather);
+    expect($('ideas-list').textContent).toContain('First idea');
+    expect($('ideas-loading').hidden).toBe(true);
+    expect($('ideas-error').hidden).toBe(true);
+    expect($('account-signed-in').hidden).toBe(false);
+    expect($('account-signed-out').hidden).toBe(true);
+    expect($('weather').hidden).toBe(true);
+    expect($('weather').textContent).toBe('');
+    expect(doc.body.textContent.toLowerCase()).not.toContain('weather');
   });
 });
