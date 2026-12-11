@@ -23,6 +23,8 @@ Settings are environment variables. On a host, set them in its settings. Locally
 - `AUTH0_CALLBACK_URL`: the full https address of `/auth/callback` on the live site.
 - If any of the four Auth0 settings is missing, admin sign-in stays closed and `/auth/login` shows a not set up page, while the public board keeps working.
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
+- `OPENWEATHERMAP_API_KEY`: OpenWeatherMap API key (secret). Needed for weather.
+- `WEATHER_LAT` and `WEATHER_LON`: latitude (-90 to 90) and longitude (-180 to 180) of the one place, as plain decimals.
 - `POSTMARK_SERVER_TOKEN`: Postmark Server API token (secret). Needed for new-idea emails.
 - `POSTMARK_FROM_EMAIL`: the verified sender address new-idea emails come from.
 - `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`, with no `?` query or `#` fragment (a trailing slash is fine). Used only to build the Admin link in emails, never taken from request headers.
@@ -102,3 +104,15 @@ With any of them missing, both routes show "Admin sign-in isn't set up yet" and 
 The build tests Auth0 only with fake responses; this live check is for a person and is not part of the build.
 
 The admin opens `/admin` (the Admin link on the Ideas page). It lists every idea with a status choice, a public note field (200 characters) and a Save button, and a History section with every recorded status or note change, newest first. The page is rendered on the server only for the admin (others get 401 or 403 and no admin content); `public/admin.js` sends each save to `POST /api/admin/ideas/:id/status` and reloads the history from `GET /api/admin/history`.
+
+## Weather
+Weather is on only when `OPENWEATHERMAP_API_KEY`, `WEATHER_LAT` and `WEATHER_LON` are all set and valid. With none set it is off silently; with some set or one invalid it is off and a warning names the missing or invalid settings (never their values).
+
+The server calls OpenWeatherMap's current weather endpoint in Celsius for that one place. One reading is shared by everyone and cached for 10 minutes (failures for 1 minute).
+
+Steps for a person:
+1. Create an account at openweathermap.org and copy a key from https://home.openweathermap.org/api_keys (a new key may take a while to activate).
+2. Choose the place's latitude and longitude.
+3. Allow outbound HTTPS to `api.openweathermap.org`.
+4. Set the three settings and restart the app.
+5. Check the live result once the later weather features are in.
