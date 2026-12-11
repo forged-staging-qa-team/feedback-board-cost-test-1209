@@ -92,13 +92,17 @@ function migrate(db) {
   // no binding, so former Auth0 sessions stay signed in as voters only.
   if (columns(db, 'sessions').join() !== SESSION_COLUMNS.join()) {
     db.exec(`CREATE TABLE sessions_new (${SESSIONS_TABLE})`);
-    // Rows of a deleted account cannot exist while foreign keys are on (they
-    // always are here); the filter only keeps a stray one from failing startup.
+    // Every row is copied, none filtered out. Foreign keys are off while this
+    // runs (see openDatabase), so a row left behind by a deleted account (only
+    // possible from a connection that had foreign keys off) is kept as is
+    // rather than silently dropped or failing startup; it signs nobody in.
     db.exec(`
       INSERT INTO sessions_new (token_hash, user_id, created_at, expires_at)
       SELECT token_hash, user_id, created_at, expires_at FROM sessions
-      WHERE user_id IN (SELECT id FROM users)
     `);
+    const copied = db.prepare('SELECT COUNT(*) AS c FROM sessions_new').get().c;
+    const existing = db.prepare('SELECT COUNT(*) AS c FROM sessions').get().c;
+    if (copied !== existing) throw new Error(`sessions rebuild copied ${copied} of ${existing} rows`);
     // Nothing references sessions, so dropping it deletes no other rows, and the
     // rename keeps sessions_new's own foreign key to users (ON DELETE CASCADE).
     db.exec('DROP TABLE sessions');
@@ -156,7 +160,6 @@ function migrate(db) {
 export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH) {
   if (file !== ':memory:') mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA foreign_keys = ON');
   // Must be registered on every connection before users is written to.
   db.function('email_fold', { deterministic: true }, foldEmail);
   // The whole schema setup and upgrade runs in one transaction that takes the
@@ -164,12 +167,18 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   // while the server runs). A failure rolls back to the old schema and rows.
   // A writer on another connection is waited for (up to 5 s) instead of failing
   // at once; the wait is turned back off afterwards, as before.
+  // Foreign keys are off during the upgrade (SQLite's own procedure for
+  // rebuilding a table; the pragma cannot change inside a transaction), so the
+  // sessions rebuild copies every row and DROP/RENAME delete nothing. They are
+  // turned back on once it commits.
   try {
+    db.exec('PRAGMA foreign_keys = OFF');
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('BEGIN IMMEDIATE');
     migrate(db);
     db.exec('COMMIT');
     db.exec('PRAGMA busy_timeout = 0');
+    db.exec('PRAGMA foreign_keys = ON');
   } catch (err) {
     if (db.isTransaction) db.exec('ROLLBACK');
     db.close();
