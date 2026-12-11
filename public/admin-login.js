@@ -11,17 +11,18 @@ export const NOT_SET_UP_MESSAGE = "Admin sign-in isn't set up yet.";
 export const FAILED_MESSAGE = 'Sign-in failed. Please try again.';
 
 // How long Clerk gets, from page start, to load and draw its sign-in box (or
-// report a session). Past this the page shows the failure message.
+// report a session) before the page shows the failure message. Clerk can still
+// finish after this: a box that draws later clears the message, and a session
+// it reports later is still handed over.
 const LOAD_TIMEOUT_MS = 15000;
 const POLL_MS = 50;
 
-// Resolves with window.Clerk once Clerk's script has defined it; rejects when
-// the script fails to load. `stopped()` ends the polling once the page gave up.
-function waitForClerk(win, stopped) {
+// Resolves with window.Clerk once Clerk's script has defined it, however late;
+// rejects when the script fails to load.
+function waitForClerk(win) {
   return new Promise((resolve, reject) => {
     const script = win.document.querySelector('script[data-clerk-publishable-key]');
     const check = () => {
-      if (stopped()) { clearInterval(timer); return; }
       if (win.Clerk) { clearInterval(timer); resolve(win.Clerk); }
     };
     const timer = setInterval(check, POLL_MS);
@@ -54,31 +55,53 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
     503: NOT_SET_UP_MESSAGE,
   };
 
-  let sent = false;
-  let gaveUp = false;
+  let sent = false;        // the token has been handed over; its answer owns the status line
+  let loadFailed = false;  // Clerk's script or load() failed; nothing will draw the box
+  let pastDeadline = false;
+  let boxSeen = false;
+  let boxMissingShown = false;
   let finishReady;
   const readySignal = new Promise((resolve) => { finishReady = resolve; });
 
-  // One deadline covers the whole start-up: Clerk's script appearing, its
-  // load(), and its sign-in box drawing into the mount element. Clerk loads
-  // the box's UI on its own after mountSignIn returns, so a failure there is
-  // only visible as a mount element that stays empty.
+  // The status line follows the sign-in box for as long as the page is open.
+  // Clerk draws the box on its own after mountSignIn returns, so the mount
+  // element's children are the only sign of it: empty after the deadline, or
+  // emptied after it was drawn, shows the failure message; drawn (again)
+  // clears that message.
+  const reflectBox = () => {
+    if (sent || loadFailed) return;
+    if (mount.childElementCount > 0) {
+      boxSeen = true;
+      if (boxMissingShown) {
+        boxMissingShown = false;
+        show('', false);
+      }
+      finishReady();
+    } else if (pastDeadline || boxSeen) {
+      if (!boxMissingShown) {
+        boxMissingShown = true;
+        show(FAILED_MESSAGE, true);
+      }
+      finishReady();
+    }
+  };
+  if (typeof win.MutationObserver === 'function') {
+    new win.MutationObserver(reflectBox).observe(mount, { childList: true });
+  }
+
   const deadline = setTimeout(() => {
-    if (sent || mount.childElementCount > 0) return;
-    gaveUp = true;
-    show(FAILED_MESSAGE, true);
-    finishReady();
+    pastDeadline = true;
+    reflectBox();
   }, timeoutMs);
 
   const fail = () => {
     clearTimeout(deadline);
-    gaveUp = true;
+    loadFailed = true;
     show(FAILED_MESSAGE, true);
+    finishReady();
   };
 
   async function hand(clerk) {
-    // A box that drew after the deadline still works: signing in there moves
-    // the status line on from the failure message.
     if (sent || !clerk.session) return;
     sent = true;
     clearTimeout(deadline);
@@ -108,15 +131,17 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
 
   (async () => {
     try {
-      const clerk = await waitForClerk(win, () => gaveUp);
+      // A Clerk that finishes after the deadline still carries on here: an
+      // existing session is handed over, otherwise the box is mounted.
+      const clerk = await waitForClerk(win);
       await clerk.load();
-      if (gaveUp) return;
       if (clerk.session) {
         await hand(clerk);
         return;
       }
       clerk.addListener(() => { hand(clerk); });
       clerk.mountSignIn(mount, { forceRedirectUrl: '/auth/login' });
+      reflectBox();
     } catch {
       if (!sent) fail();
     }
