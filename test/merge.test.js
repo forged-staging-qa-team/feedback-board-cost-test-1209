@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { clerkCookie, testAuth0 } from './helpers/auth0-session.js';
+import { clerkCookie, testAuth0 } from './helpers/clerk-session.js';
 
 let db, app, admin, other;
 beforeEach(async () => {
