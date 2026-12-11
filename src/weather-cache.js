@@ -1,4 +1,5 @@
 // In-memory cache so all visitors share one weather reading.
+// get() resolves to the reading ({ city, temperature, description, icon }) or null.
 export function createWeatherCache({
   client,
   clock = () => Date.now(),
@@ -11,7 +12,10 @@ export function createWeatherCache({
   async function load() {
     let value = null;
     try {
-      value = (await client.fetchCurrent()) ?? null;
+      // fetchCurrent() resolves to { ok: true, reading } or { ok: false, kind }.
+      // Only a successful result with a reading counts; anything else is a failure.
+      const result = await client.fetchCurrent();
+      if (result && result.ok === true && result.reading) value = result.reading;
     } catch {
       value = null;
     }
