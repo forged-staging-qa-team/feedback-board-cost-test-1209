@@ -33,6 +33,14 @@ function waitForClerk(win) {
   });
 }
 
+// The controls Clerk's sign-in box offers at every step: the email or code
+// fields, and the Continue and provider buttons. Clerk's root, card, spinner
+// or footer alone are not something anyone can sign in with.
+const SIGN_IN_CONTROLS = 'input:not([type="hidden"]), button, select, textarea';
+function hasSignInControl(mount) {
+  return mount.querySelector(SIGN_IN_CONTROLS) !== null;
+}
+
 // `navigate` is how the page moves on after a 200 (location.assign).
 // `ready` settles once the sign-in box is mounted, the token is on its way, or
 // the page has shown the failure message.
@@ -64,13 +72,15 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
   const readySignal = new Promise((resolve) => { finishReady = resolve; });
 
   // The status line follows the sign-in box for as long as the page is open.
-  // Clerk draws the box on its own after mountSignIn returns, so the mount
-  // element's children are the only sign of it: empty after the deadline, or
-  // emptied after it was drawn, shows the failure message; drawn (again)
-  // clears that message.
+  // Clerk draws the box on its own after mountSignIn returns, so what is inside
+  // the mount element is the only sign of it. Clerk's outer root can stay while
+  // the sign-in content inside it is empty or gone, so the box counts as usable
+  // only while it holds a control someone can sign in with. Not usable after
+  // the deadline, or no longer usable after it was, shows the failure message;
+  // usable (again) clears that message.
   const reflectBox = () => {
     if (sent || loadFailed) return;
-    if (mount.childElementCount > 0) {
+    if (hasSignInControl(mount)) {
       boxSeen = true;
       if (boxMissingShown) {
         boxMissingShown = false;
@@ -86,7 +96,9 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
     }
   };
   if (typeof win.MutationObserver === 'function') {
-    new win.MutationObserver(reflectBox).observe(mount, { childList: true });
+    new win.MutationObserver(reflectBox).observe(mount, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['type'],
+    });
   }
 
   const deadline = setTimeout(() => {
