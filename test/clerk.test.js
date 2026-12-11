@@ -43,6 +43,41 @@ describe('readClerkSettings', () => {
     expect(parsePublishableKey(unpadded)).toEqual({ env: 'test', frontendApi: HOST });
   });
 
+  it('refuses a publishable key with too much or misplaced base64 padding', () => {
+    const encoded = Buffer.from(`${HOST}$`).toString('base64');
+    const bare = encoded.replace(/=+$/, '');
+    const extraPad = bare.length % 4 === 0 ? `${bare}=` : `${encoded}=`;
+    for (const value of [
+      `pk_test_${extraPad}`, // one '=' too many
+      `pk_test_${bare}===`,
+      `pk_test_${bare}====`,
+      `pk_test_${bare.slice(0, 4)}=${bare.slice(4)}`, // padding in the middle
+    ]) {
+      expect(parsePublishableKey(value), value).toBe(null);
+      expect(readClerkSettings({ CLERK_PUBLISHABLE_KEY: value, CLERK_SECRET_KEY: SK }).warning, value).toBe(
+        'Admin sign-in is off (invalid: CLERK_PUBLISHABLE_KEY).',
+      );
+    }
+    // Exactly padded and unpadded forms both still work, for hosts of every length remainder.
+    for (const host of ['clerk.example.com', 'clerk.example.co', 'clerk.example.c', 'a.example.com']) {
+      const padded = Buffer.from(`${host}$`).toString('base64');
+      expect(parsePublishableKey(`pk_test_${padded}`), host).toEqual({ env: 'test', frontendApi: host });
+      expect(parsePublishableKey(`pk_test_${padded.replace(/=+$/, '')}`), host).toEqual({ env: 'test', frontendApi: host });
+    }
+  });
+
+  it('refuses an IP address as the frontend API host', () => {
+    for (const host of ['127.0.0.1', '10.0.0.255', '1.2.3', '0x7f.0.0.1', '0177.0.0.1', 'clerk.example.123', 'clerk.0x1f', '192.168.0.1.']) {
+      const r = readClerkSettings({ CLERK_PUBLISHABLE_KEY: pk(host), CLERK_SECRET_KEY: SK });
+      expect(r.on, host).toBe(false);
+      expect(r.warning, host).toBe('Admin sign-in is off (invalid: CLERK_PUBLISHABLE_KEY).');
+    }
+    // Host names with digits in them are still plain host names.
+    for (const host of ['clerk.123.example.com', '1password.clerk.accounts.dev', 'clever-cat-12.clerk.accounts.dev', 'clerk.x0']) {
+      expect(readClerkSettings({ CLERK_PUBLISHABLE_KEY: pk(host), CLERK_SECRET_KEY: SK }).on, host).toBe(true);
+    }
+  });
+
   it('names only the missing setting, never a value', () => {
     const a = readClerkSettings({ CLERK_PUBLISHABLE_KEY: PK });
     expect(a).toEqual({ on: false, settings: null, warning: 'Admin sign-in is off (missing: CLERK_SECRET_KEY).' });
@@ -271,6 +306,42 @@ describe('verifySessionToken', () => {
     const token = await sign({ exp: nowSec() - 120 });
     await expectPlainFailure(clerk.verifySessionToken(token, { origin: ORIGIN }), token);
     expect(sessionCalls).toEqual([]);
+  });
+
+  it('refuses a token at or just past its expiry, with no grace period', async () => {
+    // The token check enforces expiry itself; @clerk/backend alone allows 5 seconds.
+    for (const exp of [nowSec() - 1, nowSec() - 4, nowSec()]) {
+      const { clerk, sessionCalls } = setup();
+      const token = await sign({ exp });
+      await expectPlainFailure(clerk.verifySessionToken(token, { origin: ORIGIN }), token);
+      expect(sessionCalls).toEqual([]);
+    }
+    const { clerk } = setup();
+    await expect(clerk.verifySessionToken(await sign({ exp: nowSec() + 2 }), { origin: ORIGIN })).resolves.toBe(USER);
+  });
+
+  it('refuses a token that expires while Clerk is looking up the session', async () => {
+    const start = Date.now();
+    const exp = Math.floor(start / 1000) + 60;
+    for (const [after, ok] of [
+      [exp * 1000 + 1_000, false], // well past expiry when Clerk answers
+      [exp * 1000, false], // exactly at expiry
+      [exp * 1000 - 1, true], // one millisecond before expiry still works
+    ]) {
+      let clock = start;
+      const clerk = createClerk({
+        settings: readClerkSettings(ENV).settings,
+        verifyToken: async () => ({ azp: ORIGIN, sub: USER, sid: SID, exp }),
+        getSession: async () => {
+          clock = after;
+          return { id: SID, status: 'active', userId: USER };
+        },
+        now: () => clock,
+      });
+      const result = clerk.verifySessionToken(FAKE, { origin: ORIGIN });
+      if (ok) await expect(result).resolves.toBe(USER);
+      else await expectPlainFailure(result);
+    }
   });
 
   it('refuses an expired payload even if the verifier let it through', async () => {
