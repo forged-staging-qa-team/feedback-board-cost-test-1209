@@ -39,7 +39,7 @@ describe('GET /auth/login while admin sign-in is closed', () => {
   const post = (url, body) => own(request(app).post(url)).send(body);
   const limitedApp = () => createApp({ db: openDatabase(':memory:'), attemptLimit: { now: () => 0 } });
 
-  it('shares one count with sign-in and sign-up: logins then a sign-in fill it, then login and sign-up are refused', async () => {
+  it('counts against the per-address sign-up and sign-in attempt limit', async () => {
     app = limitedApp();
     for (let i = 0; i < 19; i += 1) {
       expect((await request(app).get('/auth/login')).status).toBe(503);
@@ -51,6 +51,7 @@ describe('GET /auth/login while admin sign-in is closed', () => {
     expect(over.headers['cache-control']).toBe('no-store');
     expect(over.headers['retry-after']).toBe('900');
     expect(over.text).toContain('Too many attempts');
+    expect(over.headers['set-cookie']).toBeUndefined();
     expect((await post('/api/signup', ada)).status).toBe(429);
     expect((await post('/api/signin', ada)).status).toBe(429);
   });
