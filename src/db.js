@@ -92,10 +92,9 @@ function migrate(db) {
   // no binding, so former Auth0 sessions stay signed in as voters only.
   if (columns(db, 'sessions').join() !== SESSION_COLUMNS.join()) {
     db.exec(`CREATE TABLE sessions_new (${SESSIONS_TABLE})`);
-    // Every row is copied, none filtered out. Foreign keys are off while this
-    // runs (see openDatabase), so a row left behind by a deleted account (only
-    // possible from a connection that had foreign keys off) is kept as is
-    // rather than silently dropped or failing startup; it signs nobody in.
+    // Every row is copied, none filtered out (foreign keys are off while this
+    // runs, see openDatabase). A row whose account no longer exists is checked
+    // for below and refuses the whole upgrade instead.
     db.exec(`
       INSERT INTO sessions_new (token_hash, user_id, created_at, expires_at)
       SELECT token_hash, user_id, created_at, expires_at FROM sessions
@@ -108,6 +107,18 @@ function migrate(db) {
     db.exec('DROP TABLE sessions');
     db.exec('ALTER TABLE sessions_new RENAME TO sessions');
     db.exec('CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at)');
+    // A session left behind by a deleted account (only possible from a
+    // connection that had foreign keys off) must never be committed: SQLite can
+    // give its account id to the next sign-up, and the old token would then sign
+    // in as that new person. Refusing rolls the whole upgrade back, so the file
+    // keeps its old schema and rows until a person removes those sessions.
+    const orphans = db.prepare('PRAGMA foreign_key_check(sessions)').all().length;
+    if (orphans > 0) {
+      throw new Error(
+        `Database upgrade refused: ${orphans} sign-in session(s) belong to accounts that no longer exist. ` +
+          'Remove them with: DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users); then start again.',
+      );
+    }
   }
   // Any change to an account's Clerk link (relink, clear, transfer away, by
   // set-admin or by hand) unbinds that account's Clerk sessions of any other

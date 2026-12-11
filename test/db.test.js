@@ -437,30 +437,52 @@ describe('admin flag', () => {
     expect(await me(token)).toEqual({ email: 'admin@b.co', admin: true });
   });
 
-  it('keeps every session row through the rebuild, even one whose account no longer exists, from both older schemas', () => {
-    // Orphaned rows can only be left by a connection that had foreign keys off;
-    // the upgrade must still copy them, never silently drop them.
+  it('refuses the upgrade and keeps the old schema when a session belongs to an account that no longer exists, from both older schemas', () => {
+    // Orphaned rows can only be left by a connection that had foreign keys off.
+    // Committing one would let its token sign in as whoever next gets that id.
     const cases = [
-      { file: auth0Db(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01','auth0','auth0|x'), ('orphan-pw',8,'2024-03-02','2999-03-02','password',NULL)" },
-      { file: oldDb(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01'), ('orphan-pw',8,'2024-03-02','2999-03-02')" },
+      { file: auth0Db(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01','auth0','auth0|x'), ('orphan-pw',3,'2024-03-02','2999-03-02','password',NULL)" },
+      { file: oldDb(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01'), ('orphan-pw',3,'2024-03-02','2999-03-02')" },
     ];
+    const snapshot = (d) => ({
+      schema: d.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all().map((r) => ({ ...r })),
+      data: ['ideas', 'users', 'sessions', 'votes'].map((t) => rows(d, t)),
+    });
     for (const { file, extra } of cases) {
       const old = new DatabaseSync(file, { enableForeignKeyConstraints: false });
       old.exec(`INSERT INTO sessions VALUES ${extra}`);
-      const before = old.prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions ORDER BY token_hash').all().map((r) => ({ ...r }));
+      const before = snapshot(old);
       old.close();
-      expect(before.map((r) => r.token_hash)).toEqual(expect.arrayContaining(['orphan-a0', 'orphan-pw']));
       for (let k = 0; k < 2; k++) {
-        const db = openDatabase(file);
-        expect(db.prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions ORDER BY token_hash').all().map((r) => ({ ...r }))).toEqual(before);
-        expect(db.prepare("SELECT DISTINCT method FROM sessions").all().map((r) => r.method)).toEqual(['password']);
-        expect(db.prepare('SELECT COUNT(*) c FROM sessions WHERE clerk_user_id IS NOT NULL').get().c).toBe(0);
-        // Foreign keys are back on once the upgrade is done.
-        expect(db.prepare('PRAGMA foreign_keys').get().foreign_keys).toBe(1);
-        expect(() => db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('new-orphan', 999, 'n', 'e')").run()).toThrow(/FOREIGN KEY/);
-        db.close();
+        expect(() => openDatabase(file)).toThrow(/2 sign-in session\(s\) belong to accounts that no longer exist/);
+        const after = new DatabaseSync(file);
+        expect(snapshot(after)).toEqual(before);
+        after.close();
       }
     }
+  });
+
+  it('an orphaned session token never signs in as the account that later gets its id', async () => {
+    const f = auth0Db();
+    const token = 'O'.repeat(43);
+    const old = new DatabaseSync(f, { enableForeignKeyConstraints: false });
+    old.prepare("INSERT INTO sessions VALUES (?, 3, '2024-03-01', '2999-01-01T00:00:00.000Z', 'password', NULL)").run(hashToken(token));
+    old.close();
+    expect(() => openDatabase(f)).toThrow(/no longer exist/);
+    // The operator removes the orphaned sessions as the error says; the upgrade then succeeds.
+    const fix = new DatabaseSync(f);
+    fix.exec('DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)');
+    fix.close();
+    const db = openDatabase(f);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    const app = createApp({ db });
+    const signup = await request(app).post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1')
+      .send({ email: 'new@b.co', password: 'password123' });
+    expect(signup.status).toBe(201);
+    expect(db.prepare("SELECT id FROM users WHERE email = 'new@b.co'").get().id).toBe(3);
+    const me = await request(app).get('/api/me').set('Cookie', `session=${token}`);
+    expect(me.body).toEqual({ email: null, admin: false });
+    expect(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token_hash = ?').get(hashToken(token)).c).toBe(0);
   });
 
   it('a failed upgrade leaves the old schema and every row exactly as they were', () => {
