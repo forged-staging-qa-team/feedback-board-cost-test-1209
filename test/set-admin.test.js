@@ -33,9 +33,19 @@ describe('setAdmin', () => {
     expect(admins()).toEqual(['bob@example.com']);
     expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
   });
-  it('is safe to repeat with identical arguments', () => {
+  it('moves admin away and back again, leaving exactly one holder each time', () => {
     setAdmin(db, 'ada@example.com', ADA);
+    setAdmin(db, 'bob@example.com', BOB);
+    expect(setAdmin(db, 'ada@example.com', ADA)).toEqual({ ok: true, email: 'Ada@Example.com', clerkUserId: ADA });
+    expect(admins()).toEqual(['Ada@Example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': ADA, 'bob@example.com': null });
+  });
+  it('is safe to repeat with identical arguments and changes nothing', () => {
+    setAdmin(db, 'ada@example.com', ADA);
+    const rows = () => db.prepare('SELECT * FROM users ORDER BY id').all();
+    const before = rows();
     expect(setAdmin(db, 'ada@example.com', ADA).ok).toBe(true);
+    expect(rows()).toEqual(before);
     expect(admins()).toEqual(['Ada@Example.com']);
     expect(subs()['Ada@Example.com']).toBe(ADA);
   });
