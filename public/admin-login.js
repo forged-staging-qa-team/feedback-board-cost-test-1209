@@ -10,28 +10,31 @@ export const TOO_MANY_MESSAGE = 'Too many attempts. Please wait a few minutes an
 export const NOT_SET_UP_MESSAGE = "Admin sign-in isn't set up yet.";
 export const FAILED_MESSAGE = 'Sign-in failed. Please try again.';
 
+// How long Clerk gets, from page start, to load and draw its sign-in box (or
+// report a session). Past this the page shows the failure message.
 const LOAD_TIMEOUT_MS = 15000;
 const POLL_MS = 50;
 
 // Resolves with window.Clerk once Clerk's script has defined it; rejects when
-// the script fails to load or never shows up.
-function waitForClerk(win, timeoutMs) {
+// the script fails to load. `stopped()` ends the polling once the page gave up.
+function waitForClerk(win, stopped) {
   return new Promise((resolve, reject) => {
-    const started = Date.now();
     const script = win.document.querySelector('script[data-clerk-publishable-key]');
-    const fail = () => { clearInterval(timer); reject(new Error('Clerk did not load')); };
     const check = () => {
-      if (win.Clerk) { clearInterval(timer); resolve(win.Clerk); return true; }
-      if (Date.now() - started >= timeoutMs) { fail(); return true; }
-      return false;
+      if (stopped()) { clearInterval(timer); return; }
+      if (win.Clerk) { clearInterval(timer); resolve(win.Clerk); }
     };
     const timer = setInterval(check, POLL_MS);
-    if (script) script.addEventListener('error', fail, { once: true });
+    if (script) {
+      script.addEventListener('error', () => { clearInterval(timer); reject(new Error('Clerk did not load')); }, { once: true });
+    }
     check();
   });
 }
 
 // `navigate` is how the page moves on after a 200 (location.assign).
+// `ready` settles once the sign-in box is mounted, the token is on its way, or
+// the page has shown the failure message.
 export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOUT_MS) {
   const mount = doc.getElementById('clerk-sign-in');
   const status = doc.getElementById('login-status');
@@ -52,9 +55,33 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
   };
 
   let sent = false;
+  let gaveUp = false;
+  let finishReady;
+  const readySignal = new Promise((resolve) => { finishReady = resolve; });
+
+  // One deadline covers the whole start-up: Clerk's script appearing, its
+  // load(), and its sign-in box drawing into the mount element. Clerk loads
+  // the box's UI on its own after mountSignIn returns, so a failure there is
+  // only visible as a mount element that stays empty.
+  const deadline = setTimeout(() => {
+    if (sent || mount.childElementCount > 0) return;
+    gaveUp = true;
+    show(FAILED_MESSAGE, true);
+    finishReady();
+  }, timeoutMs);
+
+  const fail = () => {
+    clearTimeout(deadline);
+    gaveUp = true;
+    show(FAILED_MESSAGE, true);
+  };
+
   async function hand(clerk) {
+    // A box that drew after the deadline still works: signing in there moves
+    // the status line on from the failure message.
     if (sent || !clerk.session) return;
     sent = true;
+    clearTimeout(deadline);
     show(SIGNING_IN_MESSAGE, false);
     try {
       const token = await clerk.session.getToken();
@@ -63,8 +90,11 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
+        // Never follow a redirect: it could carry the token to another origin.
+        redirect: 'error',
         body: JSON.stringify({ token }),
       });
+      if (response.redirected || response.type === 'opaqueredirect') throw new Error('redirected');
       if (response.status === 200) {
         navigate('/admin');
       } else {
@@ -76,10 +106,11 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
     }
   }
 
-  const ready = (async () => {
+  (async () => {
     try {
-      const clerk = await waitForClerk(win, timeoutMs);
+      const clerk = await waitForClerk(win, () => gaveUp);
       await clerk.load();
+      if (gaveUp) return;
       if (clerk.session) {
         await hand(clerk);
         return;
@@ -87,10 +118,10 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
       clerk.addListener(() => { hand(clerk); });
       clerk.mountSignIn(mount, { forceRedirectUrl: '/auth/login' });
     } catch {
-      show(FAILED_MESSAGE, true);
+      if (!sent) fail();
     }
-  })();
-  return { ready };
+  })().then(() => finishReady());
+  return { ready: readySignal };
 }
 
 if (typeof document !== 'undefined' && document.getElementById('clerk-sign-in')) {
