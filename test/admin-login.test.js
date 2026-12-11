@@ -58,6 +58,19 @@ function setup({ session = null, status = 200, fetchImpl, timeoutMs } = {}) {
 }
 const sessionWith = (token = 'tok_123') => ({ getToken: vi.fn(async () => token) });
 const text = (doc) => doc.getElementById('login-status').textContent;
+// A stand-in for what Clerk draws: its outer root, a card, and the sign-in form.
+const clerkRoot = (doc) => {
+  const root = doc.createElement('div');
+  root.className = 'cl-rootBox cl-signIn-root';
+  return root;
+};
+const clerkCard = (doc) => {
+  const card = doc.createElement('div');
+  card.className = 'cl-card';
+  card.innerHTML = '<form><label>Email address<input name="identifier" type="email"></label><button type="submit">Continue</button></form>';
+  return card;
+};
+const clerkBox = (doc) => { const root = clerkRoot(doc); root.appendChild(clerkCard(doc)); return root; };
 
 describe('admin sign-in script', () => {
   it('mounts Clerk\'s sign-in box and sends nothing when there is no session', async () => {
@@ -172,7 +185,7 @@ describe('admin sign-in script: stalled or failed start-up (finding 2)', () => {
     const clerk = {
       session: null,
       load: vi.fn(load || (async () => {})),
-      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(doc.createElement('div')); })),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(clerkBox(doc)); })),
       addListener: vi.fn(),
     };
     dom.window.Clerk = clerk;
@@ -222,7 +235,7 @@ describe('admin sign-in script: stalled or failed start-up (finding 2)', () => {
       let el;
       const t = start({ mountSignIn: (m) => { el = m; } });
       await vi.advanceTimersByTimeAsync(500);
-      el.appendChild(t.doc.createElement('div'));
+      el.appendChild(clerkBox(t.doc));
       await vi.advanceTimersByTimeAsync(2000);
       expect(text(t.doc)).toBe('');
       await t.api.ready;
@@ -274,7 +287,7 @@ describe('admin sign-in script: the status line follows the sign-in box after st
     const clerk = {
       session,
       load: vi.fn(load || (async () => {})),
-      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(doc.createElement('div')); })),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(clerkBox(doc)); })),
       addListener: vi.fn((fn) => { listener = fn; }),
     };
     if (defineClerk) dom.window.Clerk = clerk;
@@ -320,7 +333,7 @@ describe('admin sign-in script: the status line follows the sign-in box after st
   it('shows no failure when Clerk swaps the box\'s contents in one step', () => run(async () => {
     const t = start();
     await vi.advanceTimersByTimeAsync(1100);
-    t.mount.replaceChildren(t.doc.createElement('div'));
+    t.mount.replaceChildren(clerkBox(t.doc));
     await vi.advanceTimersByTimeAsync(5000);
     expect(text(t.doc)).toBe('');
   }));
@@ -342,7 +355,7 @@ describe('admin sign-in script: the status line follows the sign-in box after st
     const t = start({ mountSignIn: () => {} });
     await vi.advanceTimersByTimeAsync(1100);
     expect(text(t.doc)).toBe(FAILED);
-    t.mount.appendChild(t.doc.createElement('div'));
+    t.mount.appendChild(clerkBox(t.doc));
     await vi.advanceTimersByTimeAsync(0);
     expect(text(t.doc)).toBe('');
     expect(t.doc.getElementById('login-status').getAttribute('role')).toBe('status');
@@ -396,7 +409,7 @@ describe('admin sign-in script: the status line follows the sign-in box after st
   it('hands over a sign-in made in a box that appeared after the deadline, once', () => run(async () => {
     const t = start({ mountSignIn: () => {} });
     await vi.advanceTimersByTimeAsync(1100);
-    t.mount.appendChild(t.doc.createElement('div'));
+    t.mount.appendChild(clerkBox(t.doc));
     t.signIn(sessionWith());
     t.signIn(sessionWith());
     await vi.advanceTimersByTimeAsync(0);
@@ -412,5 +425,96 @@ describe('admin sign-in script: the status line follows the sign-in box after st
     await vi.advanceTimersByTimeAsync(5000);
     expect(t.fetchMock).not.toHaveBeenCalled();
     expect(t.navigate).not.toHaveBeenCalled();
+  }));
+});
+
+describe('admin sign-in script: Clerk\'s outer root stays but its sign-in content is missing (finding 2)', () => {
+  // Fake timers, so the deadline passes without real waiting.
+  function start({ mountSignIn, timeoutMs = 1000 } = {}) {
+    const dom = new JSDOM(render(), { url: 'http://localhost/auth/login' });
+    const doc = dom.window.document;
+    const clerk = {
+      session: null,
+      load: vi.fn(async () => {}),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(clerkBox(doc)); })),
+      addListener: vi.fn(),
+    };
+    dom.window.Clerk = clerk;
+    const fetchMock = vi.fn();
+    const api = initAdminLogin(doc, fetchMock, vi.fn(), timeoutMs);
+    return { doc, clerk, fetchMock, api, mount: doc.getElementById('clerk-sign-in') };
+  }
+  const FAILED = 'Sign-in failed. Please try again.';
+  const run = async (fn) => {
+    vi.useFakeTimers();
+    try { await fn(); } finally { vi.useRealTimers(); }
+  };
+
+  it('shows the failure message when only an empty root is drawn by the deadline', () => run(async () => {
+    const t = start({ mountSignIn: (el) => { el.appendChild(clerkRoot(t.doc)); } });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(text(t.doc)).toBe('');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(text(t.doc)).toBe(FAILED);
+    expect(t.doc.getElementById('login-status').getAttribute('role')).toBe('alert');
+    await t.api.ready;
+  }));
+
+  it('shows the failure message when the root holds only a card with no controls', () => run(async () => {
+    const t = start({
+      mountSignIn: (el) => {
+        const root = clerkRoot(t.doc);
+        root.innerHTML = '<div class="cl-card"><div class="cl-spinner"></div><p>Secured by Clerk</p></div>';
+        el.appendChild(root);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('shows the failure message when the sign-in content disappears inside a retained root, after the deadline', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe('');
+    const root = t.mount.firstElementChild;
+    root.replaceChildren();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.mount.firstElementChild).toBe(root);
+    expect(text(t.doc)).toBe(FAILED);
+    expect(t.fetchMock).not.toHaveBeenCalled();
+  }));
+
+  it('shows the failure message when the sign-in content disappears inside a retained root, before the deadline', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(100);
+    t.mount.querySelector('.cl-card').remove();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('shows the failure message when only the form inside the card goes away', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    t.mount.querySelector('form').remove();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('clears the failure message when the sign-in content comes back inside the retained root', () => run(async () => {
+    const t = start({ mountSignIn: (el) => { el.appendChild(clerkRoot(t.doc)); } });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+    t.mount.firstElementChild.appendChild(clerkCard(t.doc));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe('');
+    expect(t.doc.getElementById('login-status').getAttribute('role')).toBe('status');
+  }));
+
+  it('shows no failure when Clerk swaps the card inside the root in one step', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    t.mount.firstElementChild.replaceChildren(clerkCard(t.doc));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(text(t.doc)).toBe('');
   }));
 });
