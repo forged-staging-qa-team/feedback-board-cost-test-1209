@@ -17,11 +17,7 @@ Settings are environment variables. On a host, set them in its settings. Locally
 - `COOKIE_SECURE`: `true` or `false` to force the sign-in cookie's `Secure` flag on or off (default: on when `NODE_ENV=production`, so a production deploy sends the cookie only over https; set `COOKIE_SECURE=false` to allow it over plain http, for example when testing locally).
 - `NODE_ENV`: set to `production` on a live host. It turns the cookie's `Secure` flag on unless `COOKIE_SECURE` says otherwise (default: unset, flag off).
 - `TRUST_PROXY`: set to `true` when a proxy in front of the app handles https, so sign-up and sign-in compare the page's address with the proxy's `X-Forwarded-Proto`. Without it, a host that handles https in front of the app refuses sign-up and sign-in (default: off).
-- `AUTH0_DOMAIN`: the Auth0 tenant host, such as `tenant.us.auth0.com`.
-- `AUTH0_CLIENT_ID`: the Auth0 application's Client ID.
-- `AUTH0_CLIENT_SECRET`: the Auth0 application's Client Secret. This is a secret: set it in the host's secret settings and never commit it.
-- `AUTH0_CALLBACK_URL`: the full https address of `/auth/callback` on the live site.
-- If any of the four Auth0 settings is missing, admin sign-in stays closed and `/auth/login` shows a not set up page, while the public board keeps working.
+- `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`, `AUTH0_CALLBACK_URL`: left over from the removed Auth0 admin sign-in (see Admin sign-in below). They no longer sign anyone in and are replaced by Clerk settings when Clerk admin sign-in is added.
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
 - `OPENWEATHERMAP_API_KEY`: OpenWeatherMap API key (secret). Needed for weather.
 - `WEATHER_LAT` and `WEATHER_LON`: latitude (-90 to 90) and longitude (-180 to 180) of the one place, as plain decimals.
@@ -85,23 +81,8 @@ The Clerk user id is not something the app can look up: a person takes it from t
 
 The command uses the same database as the app (`DATABASE_PATH`), matches the email in any letter case (it never matches an account by its Clerk email), and in one transaction makes that account the only admin and stores the Clerk user id on it. It prints a confirmation naming the account's email and the Clerk user id. Moving admin to another account (running it for another email) clears the admin flag and the Clerk link from the old account, so exactly one account holds both. Any change of an account's Clerk link (a new id, a cleared one, or admin moving away) permanently ends the admin rights of that account's earlier Clerk sessions; they stay signed in as voters. Running it again with the same arguments succeeds and changes nothing. With a missing email or id, an id that is empty or longer than 255 characters, an email that has no account, or an id already stored on a different account, it prints an error, exits with a non-zero code and changes nothing (the current admin and its link stay). History entries keep pointing at the local account, so the Admin page's History keeps showing the admin's email. Admin can never be claimed through sign-up; accounts created there are never admin, and the command never creates an account or asks for a password. This only links the account. When the database is upgraded to Clerk links, any earlier Auth0 link is removed and earlier Auth0 sessions become voter sessions, so run this command again with the admin's Clerk user id. If that upgrade finds sign-in sessions whose account no longer exists (left only by editing the database by hand), the app refuses to start and leaves the database unchanged; remove them with `DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users);` and start again.
 
-### Admin sign-in with Auth0
-The admin signs in at Auth0 by opening `/auth/login`. It sends the browser to Auth0, which returns to `/auth/callback`; for the Auth0 user linked by `set-admin` that starts an Auth0 session (30 days) and opens `/admin`. A password sign-in, even of the admin's account, never gives admin rights. Sessions created before Auth0 sign-in was added lost their admin rights when the database was upgraded: they stay signed in as voter sessions, so an existing admin must sign in through `/auth/login` again to get admin rights back. Settings (all four are needed; set them on the host, or locally copy `.env.example` to `.env` as described under Settings):
-- `AUTH0_DOMAIN`: the tenant's domain, such as `example.us.auth0.com` (Auth0 dashboard, Applications, your Regular Web Application, Settings).
-- `AUTH0_CLIENT_ID` and `AUTH0_CLIENT_SECRET`: from the same Settings tab.
-- `AUTH0_CALLBACK_URL`: this app's address followed by `/auth/callback`, such as `http://localhost:3000/auth/callback`. Add the same address under Allowed Callback URLs on that Settings tab.
-
-With any of them missing, both routes show "Admin sign-in isn't set up yet" and admin stays closed, even for an Auth0 session started while the settings were there (it is a voter until they are back); the rest of the board works as usual. Each login attempt is kept for 10 minutes in a short-lived cookie (`auth0_login`, path `/auth`) and a database row, and works once. Other Auth0 accounts get "This Auth0 account is not the admin for this board." and no session or account is created. Each visit to `/auth/login` counts against the sign-up and sign-in attempt limit. Signing out of Auth0 itself is not included.
-
-### Setting up Auth0 (manual, done by a person)
-1. In the Auth0 dashboard, create a Regular Web Application.
-2. Add the callback URL (`https://<your site>/auth/callback`) to Allowed Callback URLs.
-3. Copy the domain, client id and client secret into `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID` and `AUTH0_CLIENT_SECRET`, and set `AUTH0_CALLBACK_URL`.
-4. Sign in once at Auth0 to get the user id (`auth0|...`).
-5. Run `npm run set-admin -- <email> <auth0-user-id>`.
-6. Open `/auth/login` to check that it lands on `/admin`.
-
-The build tests Auth0 only with fake responses; this live check is for a person and is not part of the build.
+### Admin sign-in (Auth0 removed, Clerk not yet added)
+Admin sign-in through Auth0 has been removed: the database no longer stores Auth0 user ids, Auth0 sessions became voter sessions when the database was upgraded, and `/auth/callback` no longer exists. `/auth/login` shows "Admin sign-in isn't set up yet" (it still counts against the sign-up and sign-in attempt limit). A password sign-in, even of the admin's account, never gives admin rights. Admin sign-in with Clerk comes in a later release; until then nobody can reach the admin pages. Do not follow older Auth0 setup steps: `set-admin` takes a Clerk user id (`user_...`), never an Auth0 user id (`auth0|...`), as described under Admin above.
 
 The admin opens `/admin` (the Admin link on the Ideas page). It lists every idea with a status choice, a public note field (200 characters) and a Save button, and a History section with every recorded status or note change, newest first. The page is rendered on the server only for the admin (others get 401 or 403 and no admin content); `public/admin.js` sends each save to `POST /api/admin/ideas/:id/status` and reloads the history from `GET /api/admin/history`.
 
