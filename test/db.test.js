@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase, foldEmail } from '../src/db.js';
@@ -214,54 +214,22 @@ describe('admin flag', () => {
     return f;
   };
   const rows = (db, t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map((r) => ({ ...r }));
-  // A database exactly as openDatabase left it while admin sign-in used Auth0,
-  // with password and Auth0 sessions, a linked admin, a pending login and history.
-  const auth0Db = () => {
-    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'auth0.db');
-    const old = new DatabaseSync(f);
-    old.function('email_fold', { deterministic: true }, foldEmail);
-    old.exec(`
-      CREATE TABLE ideas (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL
-        , status TEXT NOT NULL DEFAULT 'under_review' CHECK (status IN ('under_review', 'planned', 'in_progress', 'done')),
-        note TEXT NOT NULL DEFAULT '', done_at TEXT, merged_into INTEGER REFERENCES ideas (id));
-      CREATE INDEX ideas_newest_first ON ideas (created_at DESC, id DESC);
-      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL
-        , is_admin INTEGER NOT NULL DEFAULT 0, auth0_sub TEXT);
-      CREATE UNIQUE INDEX users_email_folded ON users (email_fold(email));
-      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
-        , method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'auth0')), auth0_sub TEXT);
-      CREATE INDEX sessions_expires_at ON sessions (expires_at);
-      CREATE TABLE votes (user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, idea_id INTEGER NOT NULL REFERENCES ideas (id) ON DELETE CASCADE,
-        created_at TEXT NOT NULL, PRIMARY KEY (user_id, idea_id));
-      CREATE INDEX votes_idea_id ON votes (idea_id);
-      CREATE UNIQUE INDEX users_auth0_sub ON users (auth0_sub) WHERE auth0_sub IS NOT NULL;
-      CREATE TRIGGER users_auth0_sub_unbinds_sessions AFTER UPDATE OF auth0_sub ON users WHEN OLD.auth0_sub IS NOT NEW.auth0_sub
-      BEGIN
-        UPDATE sessions SET auth0_sub = NULL WHERE user_id = NEW.id AND auth0_sub IS NOT NULL AND auth0_sub IS NOT NEW.auth0_sub;
-      END;
-      CREATE TABLE auth0_login_transactions (key_hash TEXT PRIMARY KEY, code_verifier TEXT NOT NULL, nonce TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
-      CREATE INDEX auth0_login_transactions_expires_at ON auth0_login_transactions (expires_at);
-      CREATE TABLE idea_history (id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id INTEGER NOT NULL REFERENCES ideas (id), kind TEXT NOT NULL,
-        from_status TEXT, to_status TEXT, from_note TEXT, to_note TEXT, created_at TEXT NOT NULL
-        , into_idea_id INTEGER REFERENCES ideas (id), changed_by_user_id INTEGER REFERENCES users (id));
-      CREATE INDEX idea_history_newest_first ON idea_history (created_at DESC, id DESC);
-      CREATE UNIQUE INDEX users_one_admin ON users (is_admin) WHERE is_admin = 1;
-      INSERT INTO ideas (id, title, description, created_at, status) VALUES (1,'Dark mode','Please','2024-01-01','planned');
-      INSERT INTO users VALUES (1,'admin@b.co','h1','2024-01-02',1,'auth0|admin'), (2,'c@d.co','h2','2024-01-03',0,NULL);
-      INSERT INTO sessions VALUES
-        ('pw-admin',1,'2024-01-04','2999-02-04','password',NULL),
-        ('pw-voter',2,'2024-01-05','2999-02-05','password',NULL),
-        ('a0-admin',1,'2024-01-06','2999-02-06','auth0','auth0|admin'),
-        ('a0-unbound',1,'2024-01-07','2999-02-07','auth0',NULL);
-      INSERT INTO votes VALUES (2,1,'2024-01-08');
-      INSERT INTO auth0_login_transactions VALUES ('k','v','n','2024-01-09','2999-01-01');
-      INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at, changed_by_user_id) VALUES
-        (1,'status','under_review','planned','','Soon','2024-02-01T00:00:00.000Z',1),
-        (1,'status','planned','planned','Soon','','2024-02-02T00:00:00.000Z',NULL);
-    `);
-    old.close();
+  // A copy of a database exactly as openDatabase left it while admin sign-in
+  // used Auth0, prebuilt in test/fixtures/legacy-auth0.sqlite so no test here
+  // links an admin to Auth0 or creates an Auth0 session. It holds idea 1
+  // ('Dark mode', planned); users 1 admin@b.co (admin, Auth0-linked) and 2
+  // c@d.co; sessions pw-admin and a0-admin, a0-unbound (Auth0, bound and not)
+  // of user 1 and pw-voter of user 2, expiring in 2999; c@d.co's vote on idea 1;
+  // a pending Auth0 login; and two status history entries, the older changed by
+  // user 1 and the newer by no one. legacy-auth0-orphans.sqlite is the same plus
+  // two sessions of accounts that no longer exist (users 9 and 3).
+  const fixtureCopy = (name) => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), name);
+    copyFileSync(new URL(`./fixtures/${name}`, import.meta.url), f);
     return f;
   };
+  const auth0Db = () => fixtureCopy('legacy-auth0.sqlite');
+  const auth0OrphansDb = () => fixtureCopy('legacy-auth0-orphans.sqlite');
 
   it('adds is_admin to a pre-existing database, all accounts not admin, other rows unchanged, and reopens', () => {
     const f = oldDb();
@@ -463,7 +431,7 @@ describe('admin flag', () => {
     // Orphaned rows can only be left by a connection that had foreign keys off.
     // Committing one would let its token sign in as whoever next gets that id.
     const cases = [
-      { file: auth0Db(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01','auth0','auth0|x'), ('orphan-pw',3,'2024-03-02','2999-03-02','password',NULL)" },
+      { file: auth0OrphansDb(), extra: null },
       { file: oldDb(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01'), ('orphan-pw',3,'2024-03-02','2999-03-02')" },
     ];
     const snapshot = (d) => ({
@@ -472,7 +440,7 @@ describe('admin flag', () => {
     });
     for (const { file, extra } of cases) {
       const old = new DatabaseSync(file, { enableForeignKeyConstraints: false });
-      old.exec(`INSERT INTO sessions VALUES ${extra}`);
+      if (extra) old.exec(`INSERT INTO sessions VALUES ${extra}`);
       const before = snapshot(old);
       old.close();
       for (let k = 0; k < 2; k++) {
