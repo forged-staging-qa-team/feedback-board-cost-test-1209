@@ -6,7 +6,7 @@ import { createApp } from '../src/app.js';
 import { attachUser, requireAdmin } from '../src/auth.js';
 import { setAdmin } from '../scripts/set-admin.js';
 import { JSDOM } from 'jsdom';
-import { auth0Cookie, testAuth0 } from './helpers/auth0-session.js';
+import { clerkCookie, testAuth0 } from './helpers/auth0-session.js';
 
 let db, app;
 beforeEach(() => {
@@ -24,8 +24,8 @@ const bob = { email: 'bob@example.com', password: 'battery staple' };
 async function twoAccounts() {
   await post('/api/signup', ada);
   await post('/api/signup', bob);
-  // Auth0 sessions: whether one is admin depends only on the account (setAdmin).
-  return { a: auth0Cookie(db, ada.email), b: auth0Cookie(db, bob.email) };
+  // Clerk sessions: whether one is admin depends only on the account (setAdmin).
+  return { a: clerkCookie(db, ada.email), b: clerkCookie(db, bob.email) };
 }
 const asCookie = (path, cookie) => {
   const r = request(app).get(path);
@@ -43,7 +43,7 @@ function guardedApp() {
 describe('requireAdmin', () => {
   it('answers 401 JSON with no session, 403 JSON for a non-admin and passes the admin', async () => {
     const { a, b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const t = guardedApp();
 
     const none = await request(t).get('/api/secret');
@@ -63,7 +63,7 @@ describe('requireAdmin', () => {
 
   it('ignores admin hints sent by the client', async () => {
     const { b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const t = guardedApp();
     const res = await request(t)
       .get('/api/secret?admin=true&isAdmin=1')
@@ -82,7 +82,7 @@ describe('GET /api/me admin flag', () => {
 
   it('is true only for the admin, and keeps email and no-store', async () => {
     const { a, b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const admin = await asCookie('/api/me', a);
     expect(admin.body).toEqual({ email: 'ada@example.com', admin: true });
     expect(admin.headers['cache-control']).toBe('no-store');
@@ -107,7 +107,7 @@ describe('sign-in and sign-up bodies', () => {
 
   it('password sign-in answers admin: false, for the admin account too', async () => {
     await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const a = await post('/api/signin', ada);
     expect(a.status).toBe(200);
     expect(a.body).toEqual({ email: 'ada@example.com', admin: false });
@@ -120,7 +120,7 @@ describe('sign-in and sign-up bodies', () => {
 describe('GET /admin', () => {
   it('serves the Admin page to the admin, uncached, with a link back to Ideas', async () => {
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const res = await asCookie('/admin', a);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/html/);
@@ -142,7 +142,7 @@ describe('GET /admin', () => {
 
   it('gives a non-admin account 403 with no admin content', async () => {
     const { b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const res = await asCookie('/admin', b);
     expect(res.status).toBe(403);
     expect(res.headers['cache-control']).toBe('no-store');
@@ -161,7 +161,7 @@ describe('GET /admin content', () => {
     Number(db.prepare('INSERT INTO ideas (title, description, created_at) VALUES (?, ?, ?)').run(title, 'd', created_at).lastInsertRowid);
   const adminPage = async () => {
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const res = await asCookie('/admin', a);
     expect(res.status).toBe(200);
     return { res, d: new JSDOM(res.text).window.document };
@@ -205,7 +205,7 @@ describe('GET /admin content', () => {
     const b = addIdea('Second', '2025-12-10T12:01:00.000Z');
     const c = addIdea('Third', '2025-12-10T12:02:00.000Z');
     const { a: cookie } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const d = new JSDOM((await asCookie('/admin', cookie)).text).window.document;
     for (const id of [a, b, c]) {
       const select = d.getElementById(`merge-into-${id}`);
@@ -227,7 +227,7 @@ describe('GET /admin content', () => {
   it('disables the merge choice when there is no other idea', async () => {
     const only = addIdea('Only one');
     const { a: cookie } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const d = new JSDOM((await asCookie('/admin', cookie)).text).window.document;
     expect(d.getElementById(`merge-into-${only}`).disabled).toBe(true);
     expect(d.getElementById(`merge-open-${only}`).disabled).toBe(true);
@@ -258,7 +258,7 @@ describe('GET /admin content', () => {
     expect(empty.d.querySelector('#admin-history-heading').textContent).toBe('History');
     expect(empty.d.querySelectorAll('#history-list li')).toHaveLength(0);
 
-    const signin = auth0Cookie(db, ada.email);
+    const signin = clerkCookie(db, ada.email);
     const save = (body) => own(request(app).post(`/api/admin/ideas/${id}/status`)).set('Cookie', signin).send(body);
     await save({ status: 'planned', note: '' });
     await new Promise((r) => setTimeout(r, 5));
@@ -282,7 +282,7 @@ describe('GET /admin content', () => {
     const dup = addIdea('Duplicate');
     db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', ?)").run(old, '2025-12-10T14:15:00.000Z');
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     expect((await own(request(app).post(`/api/admin/ideas/${dup}/merge`)).set('Cookie', a).send({ into: old })).status).toBe(200);
     const res = await asCookie('/admin', a);
     expect(res.status).toBe(200);
@@ -300,7 +300,7 @@ describe('GET /admin content', () => {
     const dup = addIdea('Duplicate title');
     const kept = addIdea('Kept <b>title</b>', '2025-12-10T12:01:00.000Z');
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const send = (url, body) => own(request(app).post(url)).set('Cookie', a).send(body);
     expect((await send(`/api/admin/ideas/${kept}/status`, { status: 'planned', note: '' })).status).toBe(200);
     expect((await send(`/api/admin/ideas/${dup}/merge`, { into: kept })).status).toBe(200);
@@ -318,7 +318,7 @@ describe('GET /admin content', () => {
     const id = addIdea('Secret title');
     db.prepare("INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at) VALUES (?, 'status', 'under_review', 'planned', '', '', ?)").run(id, '2025-12-10T14:15:00.000Z');
     const { b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     for (const res of [await request(app).get('/admin'), await asCookie('/admin', b)]) {
       expect([401, 403]).toContain(res.status);
       for (const text of ['Secret title', 'History', 'admin-ideas', 'Save', 'admin.js', 'Changed by', ada.email]) expect(res.text).not.toContain(text);
@@ -329,7 +329,7 @@ describe('GET /admin content', () => {
 describe('password sessions never give admin rights', () => {
   const signedIn = async () => {
     await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     return pair(await post('/api/signin', ada));
   };
 
@@ -368,7 +368,7 @@ describe('password sessions never give admin rights', () => {
 
   it('a session made before the upgrade (password) loses admin rights on its next request', async () => {
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     expect((await asCookie('/admin', a)).status).toBe(200);
     db.prepare("UPDATE sessions SET method = 'password'").run();
     expect((await asCookie('/admin', a)).status).toBe(403);
@@ -376,66 +376,66 @@ describe('password sessions never give admin rights', () => {
   });
 });
 
-describe('Auth0 sessions and the admin link', () => {
-  it('passes for the linked admin, and gives 403 to an Auth0 session of a non-admin', async () => {
+describe('Clerk sessions and the admin link', () => {
+  it('passes for the linked admin, and gives 403 to a Clerk session of a non-admin', async () => {
     const { a, b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const t = guardedApp();
     expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(200);
     expect((await request(t).get('/api/secret').set('Cookie', b)).status).toBe(403);
   });
 
-  it('gives 403 on the next request once the Auth0 link is cleared', async () => {
+  it('gives 403 on the next request once the Clerk link is cleared', async () => {
     const { a } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const t = guardedApp();
     expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(200);
-    db.prepare('UPDATE users SET auth0_sub = NULL WHERE email = ?').run(ada.email);
+    db.prepare('UPDATE users SET clerk_user_id = NULL WHERE email = ?').run(ada.email);
     expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(403);
     expect((await asCookie('/admin', a)).status).toBe(403);
   });
 
-  it('gives 403 to an Auth0 session of an account with an Auth0 id that is not admin', async () => {
+  it('gives 403 to a Clerk session of an account with a Clerk id that is not admin', async () => {
     const { b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
-    db.prepare("UPDATE users SET auth0_sub = 'auth0|bob' WHERE email = ?").run(bob.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    db.prepare("UPDATE users SET clerk_user_id = 'user_bob' WHERE email = ?").run(bob.email);
     expect((await asCookie('/admin', b)).status).toBe(403);
   });
 
-  it('gives 403 to a session of the old Auth0 identity after relinking, and after a transfer away and back', async () => {
+  it('gives 403 to a session of the old Clerk identity after relinking, and after a transfer away and back', async () => {
     await post('/api/signup', ada);
     await post('/api/signup', bob);
-    setAdmin(db, ada.email, 'auth0|old');
-    const old = auth0Cookie(db, ada.email, 'auth0|old');
-    const stranger = auth0Cookie(db, ada.email, 'auth0|someone-else');
+    setAdmin(db, ada.email, 'user_old');
+    const old = clerkCookie(db, ada.email, 'user_old');
+    const stranger = clerkCookie(db, ada.email, 'user_someone-else');
     expect((await asCookie('/admin', old)).status).toBe(200);
     expect((await asCookie('/admin', stranger)).status).toBe(403);
 
-    setAdmin(db, ada.email, 'auth0|new');
+    setAdmin(db, ada.email, 'user_new');
     expect((await asCookie('/admin', old)).status).toBe(403);
     expect((await asCookie('/api/me', old)).body).toEqual({ email: ada.email, admin: false });
-    const fresh = auth0Cookie(db, ada.email, 'auth0|new');
+    const fresh = clerkCookie(db, ada.email, 'user_new');
     expect((await asCookie('/admin', fresh)).status).toBe(200);
 
-    setAdmin(db, bob.email, 'auth0|bob');
-    setAdmin(db, ada.email, 'auth0|new');
+    setAdmin(db, bob.email, 'user_bob');
+    setAdmin(db, ada.email, 'user_new');
     expect((await asCookie('/admin', fresh)).status).toBe(403);
     expect((await asCookie('/admin', old)).status).toBe(403);
-    setAdmin(db, ada.email, 'auth0|old');
+    setAdmin(db, ada.email, 'user_old');
     expect((await asCookie('/admin', old)).status).toBe(403);
     // A new sign-in as the linked identity works.
-    expect((await asCookie('/admin', auth0Cookie(db, ada.email, 'auth0|old'))).status).toBe(200);
+    expect((await asCookie('/admin', clerkCookie(db, ada.email, 'user_old'))).status).toBe(200);
   });
 });
 
 describe('moving admin to another account', () => {
   it('changes every result on the next request without signing in again', async () => {
     const { a, b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     expect((await asCookie('/admin', a)).status).toBe(200);
     expect((await asCookie('/admin', b)).status).toBe(403);
 
-    setAdmin(db, bob.email, 'auth0|' + bob.email);
+    setAdmin(db, bob.email, 'user_' + bob.email);
 
     expect((await asCookie('/admin', a)).status).toBe(403);
     expect((await asCookie('/api/me', a)).body.admin).toBe(false);
@@ -445,10 +445,10 @@ describe('moving admin to another account', () => {
 
   it('applies to the guard on the next request too', async () => {
     const { a, b } = await twoAccounts();
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
     const t = guardedApp();
     expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(200);
-    setAdmin(db, bob.email, 'auth0|' + bob.email);
+    setAdmin(db, bob.email, 'user_' + bob.email);
     expect((await request(t).get('/api/secret').set('Cookie', a)).status).toBe(403);
     expect((await request(t).get('/api/secret').set('Cookie', b)).status).toBe(200);
   });
@@ -457,8 +457,8 @@ describe('moving admin to another account', () => {
 describe('merged ideas on the admin page', () => {
   it('leave the Ideas list but stay in History with their title', async () => {
     await post('/api/signup', ada);
-    setAdmin(db, ada.email, 'auth0|' + ada.email);
-    const cookie = auth0Cookie(db, ada.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    const cookie = clerkCookie(db, ada.email);
     const a = (await post('/api/ideas', { title: 'Gone dup', description: 'd' })).body.id;
     const b = (await post('/api/ideas', { title: 'Kept one', description: 'd' })).body.id;
     const s = await own(request(app).post(`/api/admin/ideas/${a}/status`)).set('Cookie', cookie).send({ status: 'planned', note: '' });
