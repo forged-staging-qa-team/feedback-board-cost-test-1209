@@ -3,6 +3,9 @@ import { createApp } from './app.js';
 import { openDatabase } from './db.js';
 import { readEmailSettings } from './email-settings.js';
 import { createPostmarkMailer } from './postmark.js';
+import { readWeatherSettings } from './weather-settings.js';
+import { createWeatherClient } from './openweathermap.js';
+import { createWeatherCache } from './weather-cache.js';
 
 // A local .env file (see .env.example) fills in settings the environment lacks.
 loadLocalEnv();
@@ -16,4 +19,7 @@ const newIdeaEmail = email.on
       baseUrl: email.settings.baseUrl,
     }
   : undefined;
-createApp({ db: openDatabase(), newIdeaEmail }).listen(port, () => console.log(`Listening on ${port}`));
+const wx = readWeatherSettings();
+if (wx.warning) console.warn(wx.warning);
+const weather = wx.on ? createWeatherCache({ client: createWeatherClient(wx.settings) }) : undefined;
+createApp({ db: openDatabase(), newIdeaEmail, weather }).listen(port, () => console.log(`Listening on ${port}`));
