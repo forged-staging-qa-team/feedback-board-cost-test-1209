@@ -132,10 +132,12 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // `newIdeaEmail` is { mailer, baseUrl, log }: after each saved idea, mailer.send
 // ({ to, subject, textBody }) emails the current admin a link to it. Without it
 // (the default) nothing is sent. `log` defaults to console.error.
+// `weather` is the cache of src/weather-cache.js (get() resolves to a reading
+// or null). Without it (the default) GET /api/weather answers 204.
 // `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
 // given; tests pass one with a local key and a fake token endpoint), and
 // `clock` gives the current Date for Auth0 login attempts (their 10 minutes).
-export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 = createAuth0(), clock = () => new Date() } = {}) {
+export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weather, auth0 = createAuth0(), clock = () => new Date() } = {}) {
   const app = express();
   app.locals.db = db;
   // Idle addresses are forgotten 15 minutes after their last attempt by an
@@ -597,6 +599,18 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, auth0 
       res.send(renderAdminPage({ ideas: listAdminIdeas.all(), history: listHistory.all() }));
     } catch (err) {
       next(err);
+    }
+  });
+
+  app.get('/api/weather', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const r = weather ? await weather.get() : null;
+      if (!r) return res.status(204).end();
+      const { city, temperature, description, icon } = r;
+      res.json({ city, temperature, description, icon });
+    } catch {
+      res.status(204).end();
     }
   });
 
