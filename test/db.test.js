@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase, foldEmail } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { hashToken } from '../src/auth.js';
+import { hashToken, createSession } from '../src/auth.js';
+import { testAuth0 } from './helpers/auth0-session.js';
 
 const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
 
@@ -211,6 +212,54 @@ describe('admin flag', () => {
     return f;
   };
   const rows = (db, t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map((r) => ({ ...r }));
+  // A database exactly as openDatabase left it while admin sign-in used Auth0,
+  // with password and Auth0 sessions, a linked admin, a pending login and history.
+  const auth0Db = () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'auth0.db');
+    const old = new DatabaseSync(f);
+    old.function('email_fold', { deterministic: true }, foldEmail);
+    old.exec(`
+      CREATE TABLE ideas (id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL
+        , status TEXT NOT NULL DEFAULT 'under_review' CHECK (status IN ('under_review', 'planned', 'in_progress', 'done')),
+        note TEXT NOT NULL DEFAULT '', done_at TEXT, merged_into INTEGER REFERENCES ideas (id));
+      CREATE INDEX ideas_newest_first ON ideas (created_at DESC, id DESC);
+      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL
+        , is_admin INTEGER NOT NULL DEFAULT 0, auth0_sub TEXT);
+      CREATE UNIQUE INDEX users_email_folded ON users (email_fold(email));
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        , method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'auth0')), auth0_sub TEXT);
+      CREATE INDEX sessions_expires_at ON sessions (expires_at);
+      CREATE TABLE votes (user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, idea_id INTEGER NOT NULL REFERENCES ideas (id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL, PRIMARY KEY (user_id, idea_id));
+      CREATE INDEX votes_idea_id ON votes (idea_id);
+      CREATE UNIQUE INDEX users_auth0_sub ON users (auth0_sub) WHERE auth0_sub IS NOT NULL;
+      CREATE TRIGGER users_auth0_sub_unbinds_sessions AFTER UPDATE OF auth0_sub ON users WHEN OLD.auth0_sub IS NOT NEW.auth0_sub
+      BEGIN
+        UPDATE sessions SET auth0_sub = NULL WHERE user_id = NEW.id AND auth0_sub IS NOT NULL AND auth0_sub IS NOT NEW.auth0_sub;
+      END;
+      CREATE TABLE auth0_login_transactions (key_hash TEXT PRIMARY KEY, code_verifier TEXT NOT NULL, nonce TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+      CREATE INDEX auth0_login_transactions_expires_at ON auth0_login_transactions (expires_at);
+      CREATE TABLE idea_history (id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id INTEGER NOT NULL REFERENCES ideas (id), kind TEXT NOT NULL,
+        from_status TEXT, to_status TEXT, from_note TEXT, to_note TEXT, created_at TEXT NOT NULL
+        , into_idea_id INTEGER REFERENCES ideas (id), changed_by_user_id INTEGER REFERENCES users (id));
+      CREATE INDEX idea_history_newest_first ON idea_history (created_at DESC, id DESC);
+      CREATE UNIQUE INDEX users_one_admin ON users (is_admin) WHERE is_admin = 1;
+      INSERT INTO ideas (id, title, description, created_at, status) VALUES (1,'Dark mode','Please','2024-01-01','planned');
+      INSERT INTO users VALUES (1,'admin@b.co','h1','2024-01-02',1,'auth0|admin'), (2,'c@d.co','h2','2024-01-03',0,NULL);
+      INSERT INTO sessions VALUES
+        ('pw-admin',1,'2024-01-04','2999-02-04','password',NULL),
+        ('pw-voter',2,'2024-01-05','2999-02-05','password',NULL),
+        ('a0-admin',1,'2024-01-06','2999-02-06','auth0','auth0|admin'),
+        ('a0-unbound',1,'2024-01-07','2999-02-07','auth0',NULL);
+      INSERT INTO votes VALUES (2,1,'2024-01-08');
+      INSERT INTO auth0_login_transactions VALUES ('k','v','n','2024-01-09','2999-01-01');
+      INSERT INTO idea_history (idea_id, kind, from_status, to_status, from_note, to_note, created_at, changed_by_user_id) VALUES
+        (1,'status','under_review','planned','','Soon','2024-02-01T00:00:00.000Z',1),
+        (1,'status','planned','planned','Soon','','2024-02-02T00:00:00.000Z',NULL);
+    `);
+    old.close();
+    return f;
+  };
 
   it('adds is_admin to a pre-existing database, all accounts not admin, other rows unchanged, and reopens', () => {
     const f = oldDb();
@@ -218,13 +267,13 @@ describe('admin flag', () => {
     const info = first.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'is_admin');
     expect(info).toMatchObject({ type: 'INTEGER', notnull: 1, dflt_value: '0' });
     expect(rows(first, 'users')).toEqual([
-      { id: 1, email: 'a@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 0, auth0_sub: null },
-      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
+      { id: 1, email: 'a@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 0, clerk_user_id: null },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, clerk_user_id: null },
     ]);
     first.close();
     const db = openDatabase(f);
     expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
-    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null }]);
+    expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', clerk_user_id: null }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
       { user_id: 2, idea_id: 1, created_at: '2024-01-06' },
@@ -252,13 +301,13 @@ describe('admin flag', () => {
   it('adds sessions.method: every old session row is kept as a password session, and reopening does not fail', () => {
     const f = oldDb();
     const first = openDatabase(f);
-    first.exec("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|a' WHERE id = 1");
+    first.exec("UPDATE users SET is_admin = 1, clerk_user_id = 'user_a' WHERE id = 1");
     const col = first.prepare('PRAGMA table_info(sessions)').all().find((c) => c.name === 'method');
     expect(col).toMatchObject({ type: 'TEXT', notnull: 1, dflt_value: "'password'" });
     first.close();
     for (let k = 0; k < 2; k++) {
       const db = openDatabase(f);
-      expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null }]);
+      expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', clerk_user_id: null }]);
       db.close();
     }
   });
@@ -270,46 +319,161 @@ describe('admin flag', () => {
     old.prepare('INSERT INTO sessions VALUES (?, 1, ?, ?)').run(hashToken(token), '2024-01-04', '2999-01-01T00:00:00.000Z');
     old.close();
     const db = openDatabase(f);
-    // Admin and linked to Auth0, as it would be after the server command.
-    db.exec("UPDATE users SET is_admin = 1, auth0_sub = 'auth0|a' WHERE id = 1");
+    // Admin and linked to Clerk, as it would be after the server command.
+    db.exec("UPDATE users SET is_admin = 1, clerk_user_id = 'user_a' WHERE id = 1");
     const res = await request(createApp({ db })).get('/admin').set('Cookie', `session=${token}`);
     expect(res.status).toBe(403);
     expect((await request(createApp({ db })).get('/api/me').set('Cookie', `session=${token}`)).body).toEqual({ email: 'a@b.co', admin: false });
   });
 
-  it('limits sessions.method to password and auth0, defaulting to password', () => {
-    const db = openDatabase(':memory:');
-    db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('a@b.co', 'h', 'now')").run();
-    const ins = db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method) VALUES (?, 1, 'n', 'e', ?)");
-    ins.run('t1', 'password');
-    ins.run('t2', 'auth0');
-    expect(() => ins.run('t3', 'other')).toThrow(/CHECK/);
-    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t4', 1, 'n', 'e')").run();
-    expect(db.prepare("SELECT method FROM sessions WHERE token_hash = 't4'").get().method).toBe('password');
-  });
-
-  it('has the Auth0 login transaction table, keyed by a hash, on fresh and upgraded databases', () => {
-    for (const db of [openDatabase(':memory:'), openDatabase(oldDb())]) {
-      const cols = db.prepare('PRAGMA table_info(auth0_login_transactions)').all();
-      expect(cols.map((c) => c.name)).toEqual(['key_hash', 'code_verifier', 'nonce', 'created_at', 'expires_at']);
-      expect(cols.find((c) => c.name === 'key_hash').pk).toBe(1);
-      expect(cols.every((c) => c.notnull === 1 || c.pk === 1)).toBe(true);
-      expect(db.prepare('PRAGMA index_list(auth0_login_transactions)').all().some((i) => i.name === 'auth0_login_transactions_expires_at')).toBe(true);
-      expect(db.prepare('SELECT COUNT(*) c FROM auth0_login_transactions').get().c).toBe(0);
+  it('limits sessions.method to password and clerk, defaulting to password', () => {
+    for (const db of [openDatabase(':memory:'), openDatabase(oldDb()), openDatabase(auth0Db())]) {
+      db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('new@b.co', 'h', 'now')").run();
+      const id = db.prepare("SELECT id FROM users WHERE email = 'new@b.co'").get().id;
+      const ins = db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method) VALUES (?, ?, 'n', 'e', ?)");
+      ins.run('t1', id, 'password');
+      ins.run('t2', id, 'clerk');
+      expect(() => ins.run('t3', id, 'auth0')).toThrow(/CHECK/);
+      expect(() => ins.run('t3', id, 'other')).toThrow(/CHECK/);
+      db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t4', ?, 'n', 'e')").run(id);
+      expect(db.prepare("SELECT method, clerk_user_id FROM sessions WHERE token_hash = 't4'").get()).toEqual({ method: 'password', clerk_user_id: null });
+      const col = db.prepare('PRAGMA table_info(sessions)').all().find((c) => c.name === 'method');
+      expect(col).toMatchObject({ type: 'TEXT', notnull: 1, dflt_value: "'password'" });
     }
   });
 
-  it('has a nullable auth0_sub, unique when set, on fresh and upgraded databases', () => {
-    for (const db of [openDatabase(':memory:'), openDatabase(oldDb())]) {
-      const col = db.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'auth0_sub');
-      expect(col).toMatchObject({ type: 'TEXT', notnull: 0 });
-      const ins = db.prepare("INSERT INTO users (email, password_hash, created_at, auth0_sub) VALUES (?, 'h', 'now', ?)");
+  it('has a nullable clerk_user_id, unique when set, and no Auth0 link, on fresh and upgraded databases', () => {
+    for (const db of [openDatabase(':memory:'), openDatabase(oldDb()), openDatabase(auth0Db())]) {
+      const userCols = db.prepare('PRAGMA table_info(users)').all();
+      expect(userCols.find((c) => c.name === 'clerk_user_id')).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null });
+      expect(userCols.some((c) => c.name === 'auth0_sub')).toBe(false);
+      expect(db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name))
+        .toEqual(['token_hash', 'user_id', 'created_at', 'expires_at', 'method', 'clerk_user_id']);
+      const names = db.prepare('SELECT name FROM sqlite_master').all().map((r) => r.name);
+      for (const gone of ['users_auth0_sub', 'users_auth0_sub_unbinds_sessions', 'auth0_login_transactions', 'auth0_login_transactions_expires_at', 'sessions_new']) {
+        expect(names).not.toContain(gone);
+      }
+      expect(names).toEqual(expect.arrayContaining(['users_clerk_user_id', 'users_clerk_user_id_unbinds_sessions', 'sessions_expires_at']));
+      const ins = db.prepare("INSERT INTO users (email, password_hash, created_at, clerk_user_id) VALUES (?, 'h', 'now', ?)");
       ins.run('x1@b.co', null);
       ins.run('x2@b.co', null);
-      ins.run('x3@b.co', 'auth0|1');
-      expect(() => ins.run('x4@b.co', 'auth0|1')).toThrow(/UNIQUE/);
-      ins.run('x5@b.co', 'auth0|2');
+      ins.run('x3@b.co', 'user_1');
+      expect(() => ins.run('x4@b.co', 'user_1')).toThrow(/UNIQUE/);
+      ins.run('x5@b.co', 'user_2');
+      expect(() => db.prepare("UPDATE users SET clerk_user_id = 'user_1' WHERE email = 'x5@b.co'").run()).toThrow(/UNIQUE/);
     }
+  });
+
+  it('rebuilt sessions keep the foreign key to users with ON DELETE CASCADE and the expiry index', () => {
+    for (const db of [openDatabase(':memory:'), openDatabase(oldDb()), openDatabase(auth0Db())]) {
+      expect(db.prepare('PRAGMA foreign_key_list(sessions)').all().map((k) => ({ table: k.table, from: k.from, to: k.to, on_delete: k.on_delete })))
+        .toEqual([{ table: 'users', from: 'user_id', to: 'id', on_delete: 'CASCADE' }]);
+      expect(db.prepare('PRAGMA index_info(sessions_expires_at)').all().map((c) => c.name)).toEqual(['expires_at']);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(() => db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('orphan', 999, 'n', 'e')").run()).toThrow(/FOREIGN KEY/);
+      db.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (50, 'gone@b.co', 'h', 'now')").run();
+      db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('g', 50, 'n', 'e')").run();
+      db.prepare('DELETE FROM users WHERE id = 50').run();
+      expect(db.prepare("SELECT COUNT(*) c FROM sessions WHERE token_hash = 'g'").get().c).toBe(0);
+    }
+  });
+
+  it('upgrades an Auth0 database: every session kept with its hash, account and expiry, all as password sessions, and reopening changes nothing', () => {
+    const f = auth0Db();
+    const before = new DatabaseSync(f);
+    const oneAdminSql = before.prepare("SELECT sql FROM sqlite_master WHERE name = 'users_one_admin'").get().sql;
+    const historyInfo = before.prepare('PRAGMA table_info(idea_history)').all().map((c) => ({ ...c }));
+    const historyFks = before.prepare('PRAGMA foreign_key_list(idea_history)').all().map((k) => ({ ...k }));
+    const history = rows(before, 'idea_history');
+    before.close();
+    const db = openDatabase(f);
+    expect(rows(db, 'sessions')).toEqual([
+      { token_hash: 'pw-admin', user_id: 1, created_at: '2024-01-04', expires_at: '2999-02-04', method: 'password', clerk_user_id: null },
+      { token_hash: 'pw-voter', user_id: 2, created_at: '2024-01-05', expires_at: '2999-02-05', method: 'password', clerk_user_id: null },
+      { token_hash: 'a0-admin', user_id: 1, created_at: '2024-01-06', expires_at: '2999-02-06', method: 'password', clerk_user_id: null },
+      { token_hash: 'a0-unbound', user_id: 1, created_at: '2024-01-07', expires_at: '2999-02-07', method: 'password', clerk_user_id: null },
+    ].sort((x, y) => (x.token_hash < y.token_hash ? -1 : 1)));
+    expect(rows(db, 'users')).toEqual([
+      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1, clerk_user_id: null },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, clerk_user_id: null },
+    ]);
+    // The one-admin index and the history's changer column are untouched.
+    expect(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users_one_admin'").get().sql).toBe(oneAdminSql);
+    expect(db.prepare('PRAGMA table_info(idea_history)').all().map((c) => ({ ...c }))).toEqual(historyInfo);
+    expect(db.prepare('PRAGMA foreign_key_list(idea_history)').all().map((k) => ({ ...k }))).toEqual(historyFks);
+    expect(rows(db, 'idea_history')).toEqual(history);
+    expect(history.find((h) => h.id === 1).changed_by_user_id).toBe(1);
+    expect(rows(db, 'votes')).toEqual([{ user_id: 2, idea_id: 1, created_at: '2024-01-08' }]);
+    const snapshot = (d) => ({
+      schema: d.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all().map((r) => ({ ...r })),
+      data: ['ideas', 'users', 'sessions', 'votes', 'idea_history'].map((t) => rows(d, t)),
+    });
+    const upgraded = snapshot(db);
+    db.close();
+    for (let k = 0; k < 2; k++) {
+      const again = openDatabase(f);
+      expect(snapshot(again)).toEqual(upgraded);
+      again.close();
+    }
+  });
+
+  it('former Auth0 sessions stay signed in as voters after the upgrade, even for the linked admin', async () => {
+    const f = auth0Db();
+    const db = openDatabase(f);
+    const tokens = { pwAdmin: 'P'.repeat(43), a0Admin: 'Q'.repeat(43), pwVoter: 'R'.repeat(43) };
+    db.prepare("UPDATE sessions SET token_hash = ? WHERE token_hash = 'pw-admin'").run(hashToken(tokens.pwAdmin));
+    db.prepare("UPDATE sessions SET token_hash = ? WHERE token_hash = 'a0-admin'").run(hashToken(tokens.a0Admin));
+    db.prepare("UPDATE sessions SET token_hash = ? WHERE token_hash = 'pw-voter'").run(hashToken(tokens.pwVoter));
+    // The admin is linked to Clerk, as the server command will do; admin is enabled in the app.
+    db.prepare("UPDATE users SET clerk_user_id = 'user_admin' WHERE id = 1").run();
+    const app = createApp({ db, auth0: testAuth0() });
+    const me = async (token) => (await request(app).get('/api/me').set('Cookie', `session=${token}`)).body;
+    expect(await me(tokens.a0Admin)).toEqual({ email: 'admin@b.co', admin: false });
+    expect(await me(tokens.pwAdmin)).toEqual({ email: 'admin@b.co', admin: false });
+    expect(await me(tokens.pwVoter)).toEqual({ email: 'c@d.co', admin: false });
+    expect((await request(app).get('/admin').set('Cookie', `session=${tokens.a0Admin}`)).status).toBe(403);
+    // Control: a Clerk session of the same linked admin does get admin rights in this app.
+    const { token } = createSession(db, 1, 'clerk', new Date(), 'user_admin');
+    expect(await me(token)).toEqual({ email: 'admin@b.co', admin: true });
+  });
+
+  it('a failed upgrade leaves the old schema and every row exactly as they were', () => {
+    const f = auth0Db();
+    const old = new DatabaseSync(f);
+    // A leftover table in the way makes the sessions rebuild fail after the Auth0 column was already dropped.
+    old.exec("CREATE TABLE sessions_new (x TEXT, y TEXT); INSERT INTO sessions_new VALUES ('keep', 'me')");
+    const snapshot = (d) => ({
+      schema: d.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all().map((r) => ({ ...r })),
+      data: ['ideas', 'users', 'sessions', 'votes', 'idea_history', 'auth0_login_transactions', 'sessions_new'].map((t) => rows(d, t)),
+    });
+    const before = snapshot(old);
+    old.close();
+    expect(() => openDatabase(f)).toThrow(/sessions_new/);
+    const after = new DatabaseSync(f);
+    expect(snapshot(after)).toEqual(before);
+    expect(after.prepare('PRAGMA table_info(users)').all().map((c) => c.name)).toContain('auth0_sub');
+    after.close();
+  });
+
+  it('unbinds a Clerk session for good whenever its account\'s Clerk link changes, keeping it signed in', () => {
+    const db = openDatabase(auth0Db());
+    const bound = () => Object.fromEntries(db.prepare("SELECT token_hash, clerk_user_id FROM sessions WHERE method = 'clerk' ORDER BY 1").all().map((r) => [r.token_hash, r.clerk_user_id]));
+    db.prepare("UPDATE users SET clerk_user_id = 'user_old' WHERE id = 1").run();
+    const ins = db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method, clerk_user_id) VALUES (?, ?, 'n', '2999', 'clerk', ?)");
+    ins.run('c-old', 1, 'user_old');
+    ins.run('c-new', 1, 'user_new');
+    ins.run('c-bob', 2, 'user_bob');
+    // Setting the same link again changes nothing.
+    db.prepare("UPDATE users SET clerk_user_id = 'user_old' WHERE id = 1").run();
+    expect(bound()).toEqual({ 'c-bob': 'user_bob', 'c-new': 'user_new', 'c-old': 'user_old' });
+    // Relink: sessions of any other id lose their binding; one bound to the new id keeps it; other accounts untouched.
+    db.prepare("UPDATE users SET clerk_user_id = 'user_new' WHERE id = 1").run();
+    expect(bound()).toEqual({ 'c-bob': 'user_bob', 'c-new': 'user_new', 'c-old': null });
+    // Clear, then restore the old link: nothing is bound again.
+    db.prepare('UPDATE users SET clerk_user_id = NULL WHERE id = 1').run();
+    db.prepare("UPDATE users SET clerk_user_id = 'user_old' WHERE id = 1").run();
+    expect(bound()).toEqual({ 'c-bob': 'user_bob', 'c-new': null, 'c-old': null });
+    expect(db.prepare("SELECT COUNT(*) c FROM sessions WHERE token_hash LIKE 'c-%'").get().c).toBe(3);
   });
 
   it('a new account created through sign-up is never admin', async () => {
@@ -318,7 +482,7 @@ describe('admin flag', () => {
     const res = await request(app).post('/api/signup').set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1')
       .send({ email: 'new@example.com', password: 'correct horse' });
     expect(res.status).toBe(201);
-    expect(db.prepare('SELECT is_admin, auth0_sub FROM users').get()).toMatchObject({ is_admin: 0, auth0_sub: null });
+    expect(db.prepare('SELECT is_admin, clerk_user_id FROM users').get()).toMatchObject({ is_admin: 0, clerk_user_id: null });
   });
   it('upgrades an old file idempotently and defaults new ideas', () => {
     const DatabaseSync = process.getBuiltinModule('node:sqlite').DatabaseSync;
@@ -380,12 +544,12 @@ describe('admin flag', () => {
       { id: 3, idea_id: 2, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: '', created_at: '2024-02-02T00:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
     ];
     const users = [
-      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1, auth0_sub: null },
-      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, auth0_sub: null },
+      { id: 1, email: 'admin@b.co', password_hash: 'h1', created_at: '2024-01-02', is_admin: 1, clerk_user_id: null },
+      { id: 2, email: 'c@d.co', password_hash: 'h2', created_at: '2024-01-03', is_admin: 0, clerk_user_id: null },
     ];
     const sessions = [
-      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', auth0_sub: null },
-      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05', method: 'password', auth0_sub: null },
+      { token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', clerk_user_id: null },
+      { token_hash: 'tok2', user_id: 2, created_at: '2024-01-05', expires_at: '2024-02-05', method: 'password', clerk_user_id: null },
     ];
     const votes = [
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
