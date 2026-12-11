@@ -33,7 +33,7 @@ beforeEach(() => {
   logs = [];
   for (const m of ['log', 'info', 'warn', 'error', 'debug']) vi.spyOn(console, m).mockImplementation((...a) => logs.push(a.join(' ')));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); dom.window.close(); });
 
 describe('admin sign-in script', () => {
   it('mounts Clerk in the mount element and sends nothing without a session', async () => {
@@ -111,9 +111,8 @@ describe('admin sign-in script', () => {
       clerk = makeClerk(session());
       start();
       await flush();
-      expect(alertEl().textContent).toBe(text);
-      expect(alertEl().hidden).toBe(false);
-      expect(status()).toBe('');
+      expect(status()).toBe(text);
+      expect(alertEl().textContent).toBe('');
       expect(assign).not.toHaveBeenCalled();
     });
   }
@@ -124,7 +123,7 @@ describe('admin sign-in script', () => {
       clerk = makeClerk(session());
       start();
       await flush();
-      expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+      expect(status()).toBe('Sign-in failed. Please try again.');
       expect(assign).not.toHaveBeenCalled();
     }
   });
@@ -134,7 +133,7 @@ describe('admin sign-in script', () => {
     clerk = makeClerk(session());
     start();
     await flush();
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
     const bad = session();
     bad.getToken.mockImplementation(() => Promise.reject(new Error('nope')));
     clerk = makeClerk(bad);
@@ -142,27 +141,25 @@ describe('admin sign-in script', () => {
     start();
     await flush();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
   });
 
   it('shows the failure message when Clerk never arrives or fails to load or mount', async () => {
-    clerk = undefined;
-    start();
+    start({ getClerk: () => undefined });
     await new Promise((r) => setTimeout(r, 60));
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
 
     clerk = makeClerk(null);
     clerk.load.mockImplementation(() => Promise.reject(new Error('x')));
     start();
     await flush();
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
 
-    recoverAll();
     clerk = makeClerk(null);
     clerk.mountSignIn.mockImplementation(() => { throw new Error('x'); });
     start();
     await flush();
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -173,17 +170,16 @@ describe('admin sign-in script', () => {
     clerk = makeClerk(null);
     await new Promise((r) => setTimeout(r, 10));
     expect(clerk.mountSignIn).toHaveBeenCalled();
-    expect(alertEl().hidden).toBe(true);
+    expect(status()).toBe('');
   });
 
   it('returns fail and recover hooks that use the fixed texts', async () => {
     const hooks = start();
     await flush();
     hooks.fail();
-    expect(alertEl().textContent).toBe('Sign-in failed. Please try again.');
+    expect(status()).toBe('Sign-in failed. Please try again.');
     hooks.recover();
-    expect(alertEl().hidden).toBe(true);
-    expect(alertEl().textContent).toBe('');
+    expect(status()).toBe('');
   });
 
   it('never logs or stores the token', async () => {
@@ -199,8 +195,6 @@ describe('admin sign-in script', () => {
     expect(fetchMock.mock.calls.every(([url]) => url === '/auth/session')).toBe(true);
   });
 });
-
-function recoverAll() { doc.getElementById('clerk-error').hidden = true; }
 
 // Deterministic timing tests: fake timers and promises resolved by hand.
 describe('admin sign-in script timing', () => {

@@ -14,6 +14,7 @@ const BY_STATUS = { 403: MESSAGES.forbidden, 429: MESSAGES.limited, 503: MESSAGE
 // doc, win, fetchImpl and getClerk are injectable for tests. Returns
 // { fail, recover } so a later check (for a sign-in box that mounts but shows
 // nothing) can report a failure and its recovery with the same fixed texts.
+// Every message, failures included, goes in the status line as plain text.
 export function initAdminLogin({
   doc,
   win,
@@ -26,31 +27,40 @@ export function initAdminLogin({
   const status = doc.getElementById('clerk-status');
   const alert = doc.getElementById('clerk-error');
 
+  let failing = false;
   const showStatus = (text) => {
+    failing = false;
     status.textContent = text;
   };
   const fail = (text = MESSAGES.failed) => {
-    status.textContent = '';
-    alert.textContent = text;
-    alert.hidden = false;
+    status.textContent = text;
+    failing = true;
   };
   const recover = () => {
-    alert.textContent = '';
-    alert.hidden = true;
+    if (failing) status.textContent = '';
+    failing = false;
+    if (alert) {
+      alert.textContent = '';
+      alert.hidden = true;
+    }
   };
 
-  // One attempt per Clerk session id: while it is out, and after it ends.
+  // One request per Clerk session id, whether it is out or has ended. Only
+  // one request is out at a time; when it ends without signing in, the
+  // session Clerk holds then is checked again, so a newer session reported
+  // while it was out is sent rather than dropped.
   const attempted = new Set();
   let busy = false;
+  let signedIn = false;
 
   async function send(clerk) {
+    if (busy || signedIn) return;
     const session = clerk.session;
-    if (!session || busy) return;
+    if (!session) return;
     const key = session.id ?? 'session';
     if (attempted.has(key)) return;
     attempted.add(key);
     busy = true;
-    recover();
     showStatus(MESSAGES.signingIn);
     try {
       const token = await session.getToken();
@@ -65,8 +75,8 @@ export function initAdminLogin({
       if (!res || res.type === 'opaqueredirect' || res.type === 'opaque' || res.redirected) {
         fail();
       } else if (res.status === 200) {
+        signedIn = true;
         win.location.assign('/admin');
-        return;
       } else {
         fail(BY_STATUS[res.status] || MESSAGES.failed);
       }
@@ -75,11 +85,16 @@ export function initAdminLogin({
     } finally {
       busy = false;
     }
+    if (!signedIn) await send(clerk);
   }
 
+  // Polls for Clerk's script. After waitMs without it the failure shows, but
+  // polling goes on: a script that arrives late clears the failure and the
+  // sign-in carries on as normal.
   const waitForClerk = () =>
-    new Promise((resolve, reject) => {
+    new Promise((resolve) => {
       const started = Date.now();
+      let timedOut = false;
       const check = () => {
         let clerk;
         try {
@@ -87,9 +102,16 @@ export function initAdminLogin({
         } catch {
           clerk = undefined;
         }
-        if (clerk) resolve(clerk);
-        else if (Date.now() - started >= waitMs) reject(new Error('Clerk did not load'));
-        else win.setTimeout(check, pollMs);
+        if (clerk) {
+          if (timedOut) recover();
+          resolve(clerk);
+          return;
+        }
+        if (!timedOut && Date.now() - started >= waitMs) {
+          timedOut = true;
+          fail();
+        }
+        win.setTimeout(check, pollMs);
       };
       check();
     });
@@ -98,10 +120,10 @@ export function initAdminLogin({
     try {
       const clerk = await waitForClerk();
       await clerk.load();
+      await clerk.mountSignIn(mount);
       clerk.addListener(() => {
         send(clerk);
       });
-      clerk.mountSignIn(mount);
       await send(clerk);
     } catch {
       fail();
