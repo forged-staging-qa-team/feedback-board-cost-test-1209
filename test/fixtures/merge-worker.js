@@ -8,7 +8,7 @@ import { workerData } from 'node:worker_threads';
 import request from 'supertest';
 import { openDatabase } from '../../src/db.js';
 import { createApp } from '../../src/app.js';
-import { testAuth0 } from '../helpers/auth0-session.js';
+import { testAuth0 } from '../helpers/clerk-session.js';
 
 const { file, shared, dup, kept, cookie } = workerData;
 const state = new Int32Array(shared);

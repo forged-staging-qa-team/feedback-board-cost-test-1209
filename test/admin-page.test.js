@@ -6,7 +6,7 @@ import { renderAdminPage } from '../src/admin.js';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { clerkCookie, testAuth0 } from './helpers/auth0-session.js';
+import { clerkCookie, testAuth0 } from './helpers/clerk-session.js';
 import { initAdminPage } from '../public/admin.js';
 import { historyDateLabel, describeChange } from '../public/admin-history.js';
 
@@ -668,6 +668,43 @@ describe('changer emails that look like HTML', () => {
         expect(by.children).toHaveLength(0);
       }
       expect(elementsMadeByEmail(doc)).toHaveLength(0);
+    });
+  }
+});
+
+describe('History after admin moves to another account', () => {
+  for (const email of ['ada@example.com', '<img/src=x/onerror=alert(1)>@x.co']) {
+    it(`keeps showing ${email} as text on entries saved before the transfer, in the page and the API`, async () => {
+      const db = openDatabase(':memory:');
+      const app = createApp({ db, auth0: testAuth0() });
+      const ideaId = Number(db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('Dark mode', 'd', '2025-12-10T12:00:00.000Z')").run().lastInsertRowid);
+      const own = (r) => r.set('Origin', 'http://127.0.0.1').set('Host', '127.0.0.1');
+      for (const e of [email, 'bob@example.com']) {
+        expect((await own(request(app).post('/api/signup')).send({ email: e, password: 'correct horse' })).status).toBe(201);
+      }
+      setAdmin(db, email, 'user_first');
+      const first = clerkCookie(db, email, 'user_first');
+      const saved = await own(request(app).post(`/api/admin/ideas/${ideaId}/status`)).set('Cookie', first).send({ status: 'planned', note: '' });
+      expect(saved.status).toBe(200);
+
+      setAdmin(db, 'bob@example.com', 'user_bob');
+      const bob = clerkCookie(db, 'bob@example.com', 'user_bob');
+      expect((await request(app).get('/admin').set('Cookie', first)).status).toBe(403);
+      const res = await request(app).get('/admin').set('Cookie', bob);
+      expect(res.status).toBe(200);
+      const d = new JSDOM(res.text).window.document;
+      const by = d.querySelectorAll('#history-list .history-by');
+      expect(by).toHaveLength(1);
+      expect(by[0].textContent).toBe(`Changed by ${email}`);
+      expect(by[0].children).toHaveLength(0);
+      expect(d.querySelectorAll('#history-list img, #history-list script')).toHaveLength(0);
+      if (email.startsWith('<')) expect(res.text).not.toContain(email);
+
+      const hist = await request(app).get('/api/admin/history').set('Cookie', bob);
+      expect(hist.status).toBe(200);
+      expect(hist.body.map((h) => h.changed_by_email)).toEqual([email]);
+      // The old session is no longer admin, so it cannot read the history.
+      expect((await request(app).get('/api/admin/history').set('Cookie', first)).status).toBe(403);
     });
   }
 });

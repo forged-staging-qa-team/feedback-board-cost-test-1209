@@ -3,7 +3,7 @@ import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { setAdmin } from '../scripts/set-admin.js';
-import { clerkCookie, testAuth0 } from './helpers/auth0-session.js';
+import { clerkCookie, testAuth0 } from './helpers/clerk-session.js';
 import { NOTE_MAX, STATUSES, validateStatus } from '../public/status.js';
 
 let db, app, admin, other;
