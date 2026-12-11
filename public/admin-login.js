@@ -37,9 +37,37 @@ function waitForClerk(win) {
 // fields, and the Continue and provider buttons. Clerk's root, card, spinner
 // or footer alone are not something anyone can sign in with.
 const SIGN_IN_CONTROLS = 'input:not([type="hidden"]), button, select, textarea';
-function hasSignInControl(mount) {
-  return mount.querySelector(SIGN_IN_CONTROLS) !== null;
+
+// A control only counts when someone can see and reach it. Clerk can keep its
+// root, card and form in the page while hiding them (the hidden attribute, a
+// style or class, inert), which leaves the page as blank as an empty box.
+function isShown(win, el) {
+  if (el.closest('[inert]')) return false;
+  if (typeof el.checkVisibility === 'function') {
+    // A browser that lays out the page answers directly, ancestors included.
+    if (!el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) return false;
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  }
+  // Without layout (older browsers), read the computed styles up the tree.
+  const style = win.getComputedStyle(el);
+  if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+    if (node.hidden || win.getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
 }
+
+function hasSignInControl(win, mount) {
+  for (const control of mount.querySelectorAll(SIGN_IN_CONTROLS)) {
+    if (isShown(win, control)) return true;
+  }
+  return false;
+}
+
+// How often the box is looked at again, for changes no observer on it sees,
+// such as a stylesheet elsewhere in the page that hides it.
+const RECHECK_MS = 500;
 
 // `navigate` is how the page moves on after a 200 (location.assign).
 // `ready` settles once the sign-in box is mounted, the token is on its way, or
@@ -75,12 +103,15 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
   // Clerk draws the box on its own after mountSignIn returns, so what is inside
   // the mount element is the only sign of it. Clerk's outer root can stay while
   // the sign-in content inside it is empty or gone, so the box counts as usable
-  // only while it holds a control someone can sign in with. Not usable after
+  // only while it holds a control someone can sign in with, and only while that
+  // control is shown: content kept in the page but hidden is just as blank.
+  // Every attribute in the box is watched (hidden, style, class, inert), and a
+  // regular re-check catches styles changed from outside it. Not usable after
   // the deadline, or no longer usable after it was, shows the failure message;
   // usable (again) clears that message.
   const reflectBox = () => {
     if (sent || loadFailed) return;
-    if (hasSignInControl(mount)) {
+    if (hasSignInControl(win, mount)) {
       boxSeen = true;
       if (boxMissingShown) {
         boxMissingShown = false;
@@ -97,9 +128,13 @@ export function initAdminLogin(doc, fetchImpl, navigate, timeoutMs = LOAD_TIMEOU
   };
   if (typeof win.MutationObserver === 'function') {
     new win.MutationObserver(reflectBox).observe(mount, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['type'],
+      childList: true, subtree: true, attributes: true,
     });
   }
+  const recheck = setInterval(() => {
+    if (sent || loadFailed) { clearInterval(recheck); return; }
+    reflectBox();
+  }, RECHECK_MS);
 
   const deadline = setTimeout(() => {
     pastDeadline = true;
