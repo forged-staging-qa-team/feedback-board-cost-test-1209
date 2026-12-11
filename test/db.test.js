@@ -6,7 +6,9 @@ import path from 'node:path';
 import { openDatabase, foldEmail } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { hashToken, createSession } from '../src/auth.js';
-import { testAuth0 } from './helpers/auth0-session.js';
+import { JSDOM } from 'jsdom';
+import { setAdmin } from '../scripts/set-admin.js';
+import { clerkCookie, testAuth0 } from './helpers/clerk-session.js';
 
 const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
 
@@ -435,6 +437,26 @@ describe('admin flag', () => {
     // Control: a Clerk session of the same linked admin does get admin rights in this app.
     const { token } = createSession(db, 1, 'clerk', new Date(), 'user_admin');
     expect(await me(token)).toEqual({ email: 'admin@b.co', admin: true });
+  });
+
+  it('after an Auth0 upgrade the Admin page and history API still show the admin email on old entries, and none on entries without one', async () => {
+    const db = openDatabase(auth0Db());
+    setAdmin(db, 'admin@b.co', 'user_admin@b.co');
+    const app = createApp({ db, auth0: testAuth0() });
+    const cookie = clerkCookie(db, 'admin@b.co');
+    const page = await request(app).get('/admin').set('Cookie', cookie);
+    expect(page.status).toBe(200);
+    const by = [...new JSDOM(page.text).window.document.querySelectorAll('#history-list .history-by')].map((e) => e.textContent);
+    expect(by).toEqual(['Changed by admin@b.co']);
+    const hist = await request(app).get('/api/admin/history').set('Cookie', cookie);
+    expect(hist.status).toBe(200);
+    expect(hist.body.map((h) => h.changed_by_email)).toEqual([null, 'admin@b.co']);
+    // Moving admin to another account keeps the old entry's email.
+    setAdmin(db, 'c@d.co', 'user_c@d.co');
+    const next = clerkCookie(db, 'c@d.co');
+    const after = await request(app).get('/api/admin/history').set('Cookie', next);
+    expect(after.body.map((h) => h.changed_by_email)).toEqual([null, 'admin@b.co']);
+    expect((await request(app).get('/admin').set('Cookie', cookie)).status).toBe(403);
   });
 
   it('refuses the upgrade and keeps the old schema when a session belongs to an account that no longer exists, from both older schemas', () => {

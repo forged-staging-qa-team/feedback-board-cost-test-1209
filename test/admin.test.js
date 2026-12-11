@@ -6,7 +6,7 @@ import { createApp } from '../src/app.js';
 import { attachUser, requireAdmin } from '../src/auth.js';
 import { setAdmin } from '../scripts/set-admin.js';
 import { JSDOM } from 'jsdom';
-import { clerkCookie, testAuth0 } from './helpers/auth0-session.js';
+import { clerkCookie, testAuth0 } from './helpers/clerk-session.js';
 
 let db, app;
 beforeEach(() => {
@@ -441,6 +441,44 @@ describe('moving admin to another account', () => {
     expect((await asCookie('/api/me', a)).body.admin).toBe(false);
     expect((await asCookie('/admin', b)).status).toBe(200);
     expect((await asCookie('/api/me', b)).body.admin).toBe(true);
+  });
+
+  it('keeps the old account signed in, and moving admin back does not restore its old session', async () => {
+    const { a, b } = await twoAccounts();
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    expect((await asCookie('/admin', a)).status).toBe(200);
+
+    setAdmin(db, bob.email, 'user_' + bob.email);
+    expect((await asCookie('/admin', a)).status).toBe(403);
+    expect((await asCookie('/api/me', a)).body).toEqual({ email: ada.email, admin: false });
+    const page = await asCookie('/admin', b);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('<h1>Admin</h1>');
+
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    expect((await asCookie('/admin', a)).status).toBe(403);
+    expect((await asCookie('/api/me', a)).body).toEqual({ email: ada.email, admin: false });
+    expect((await asCookie('/admin', b)).status).toBe(403);
+    expect((await asCookie('/api/me', b)).body).toEqual({ email: bob.email, admin: false });
+    // Only a Clerk session made after the move back is admin.
+    const fresh = clerkCookie(db, ada.email);
+    expect((await asCookie('/admin', fresh)).status).toBe(200);
+    expect((await asCookie('/api/me', fresh)).body).toEqual({ email: ada.email, admin: true });
+  });
+
+  it('never makes a password session of the linked admin admin, before or after a transfer', async () => {
+    const { a } = await twoAccounts();
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    const signin = await own(request(app).post('/api/signin')).send(ada);
+    expect(signin.status).toBeLessThan(300);
+    const pw = signin.headers['set-cookie'][0].split(';')[0];
+    expect((await asCookie('/admin', a)).status).toBe(200);
+    expect((await asCookie('/admin', pw)).status).toBe(403);
+    expect((await asCookie('/api/me', pw)).body).toEqual({ email: ada.email, admin: false });
+    setAdmin(db, bob.email, 'user_' + bob.email);
+    setAdmin(db, ada.email, 'user_' + ada.email);
+    expect((await asCookie('/admin', pw)).status).toBe(403);
+    expect((await asCookie('/api/me', pw)).body.admin).toBe(false);
   });
 
   it('applies to the guard on the next request too', async () => {
