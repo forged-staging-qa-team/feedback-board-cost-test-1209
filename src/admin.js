@@ -117,6 +117,20 @@ export function renderAuthPage(title, message) {
     <p><a href="/">Back to Ideas</a></p>`);
 }
 
+// The Admin sign-in page that hosts Clerk's sign-in box. Takes only the two
+// Clerk settings; nothing from the request reaches the page.
+export function renderClerkLoginPage({ publishableKey, frontendApi }) {
+  const key = escapeHtml(publishableKey);
+  const host = escapeHtml(frontendApi);
+  return page('Admin sign-in', `
+    <div id="clerk-sign-in"></div>
+    <p id="clerk-status" class="status-line" role="status"></p>
+    <p id="clerk-error" class="error" role="alert" hidden></p>
+    <p><a class="back-link" href="/">Back to Ideas</a></p>`, `
+  <script async crossorigin="anonymous" data-clerk-publishable-key="${key}" src="https://${host}/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script>
+  <script type="module" src="/admin-login.js"></script>`);
+}
+
 // What anyone else gets: a plain message and no admin content.
 export function renderAdminDenied(status) {
   const message = status === 401 ? 'Sign in as the admin to see this page.' : 'Only the admin can see this page.';
