@@ -10,21 +10,21 @@ beforeEach(() => {
   ins.run('bob@example.com');
 });
 const admins = () => db.prepare('SELECT email FROM users WHERE is_admin = 1').all().map((r) => r.email);
-const subs = () => Object.fromEntries(db.prepare('SELECT email, auth0_sub FROM users ORDER BY id').all().map((r) => [r.email, r.auth0_sub]));
+const subs = () => Object.fromEntries(db.prepare('SELECT email, clerk_user_id FROM users ORDER BY id').all().map((r) => [r.email, r.clerk_user_id]));
 const count = () => db.prepare('SELECT COUNT(*) c FROM users').get().c;
 
-const ADA = 'auth0|ada1';
-const BOB = 'auth0|bob1';
+const ADA = 'user_ada1';
+const BOB = 'user_bob1';
 
 describe('setAdmin', () => {
   it('makes the account admin when the email is given in another letter case, storing the trimmed id', () => {
-    expect(setAdmin(db, 'ADA@example.COM', `  ${ADA}  `)).toEqual({ ok: true, email: 'Ada@Example.com', auth0Sub: ADA });
+    expect(setAdmin(db, 'ADA@example.COM', `  ${ADA}  `)).toEqual({ ok: true, email: 'Ada@Example.com', clerkUserId: ADA });
     expect(admins()).toEqual(['Ada@Example.com']);
     expect(subs()).toEqual({ 'Ada@Example.com': ADA, 'bob@example.com': null });
   });
   it('matches non-ASCII emails in any letter case', () => {
     db.prepare("INSERT INTO users (email, password_hash, created_at) VALUES ('Émile@example.com', 'h', 'now')").run();
-    expect(setAdmin(db, 'éMILE@example.com', 'auth0|e').ok).toBe(true);
+    expect(setAdmin(db, 'éMILE@example.com', 'user_e').ok).toBe(true);
     expect(admins()).toEqual(['Émile@example.com']);
   });
   it('moves admin and the link to a second account, clearing the old one', () => {
@@ -41,8 +41,8 @@ describe('setAdmin', () => {
   });
   it('changes the id when run again for the same account with a new one', () => {
     setAdmin(db, 'ada@example.com', ADA);
-    expect(setAdmin(db, 'ada@example.com', 'auth0|new').ok).toBe(true);
-    expect(subs()['Ada@Example.com']).toBe('auth0|new');
+    expect(setAdmin(db, 'ada@example.com', 'user_new').ok).toBe(true);
+    expect(subs()['Ada@Example.com']).toBe('user_new');
   });
   it.each([[undefined], [''], ['   ']])('refuses a missing email (%j) and changes nothing', (email) => {
     setAdmin(db, 'bob@example.com', BOB);
@@ -70,7 +70,7 @@ describe('setAdmin', () => {
     expect(admins()).toEqual(['bob@example.com']);
     expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
   });
-  it.each([['auth0|a\nb'], ['auth0|a\u0000b'], ['a\u007fb']])('refuses an id with control characters (%j)', (id) => {
+  it.each([['user_a\nb'], ['user_a\u0000b'], ['a\u007fb']])('refuses an id with control characters (%j)', (id) => {
     setAdmin(db, 'bob@example.com', BOB);
     const res = setAdmin(db, 'ada@example.com', id);
     expect(res.ok).toBe(false);
@@ -80,7 +80,7 @@ describe('setAdmin', () => {
   });
   it('refuses an email with no account, creates none and keeps the current admin and link', () => {
     setAdmin(db, 'bob@example.com', BOB);
-    const res = setAdmin(db, 'nobody@example.com', 'auth0|x');
+    const res = setAdmin(db, 'nobody@example.com', 'user_x');
     expect(res.ok).toBe(false);
     expect(res.error).toContain('nobody@example.com');
     expect(admins()).toEqual(['bob@example.com']);
@@ -90,13 +90,13 @@ describe('setAdmin', () => {
   });
   it('refuses an id already stored on a different account and keeps the current admin and link', () => {
     setAdmin(db, 'bob@example.com', BOB);
-    db.prepare("UPDATE users SET auth0_sub = 'auth0|other' WHERE email = 'Ada@Example.com'").run();
+    db.prepare("UPDATE users SET clerk_user_id = 'user_other' WHERE email = 'Ada@Example.com'").run();
     const res = setAdmin(db, 'ada@example.com', BOB);
     expect(res.ok).toBe(false);
     expect(res.error).toContain(BOB);
     expect(res.error).toContain('bob@example.com');
     expect(admins()).toEqual(['bob@example.com']);
-    expect(subs()).toEqual({ 'Ada@Example.com': 'auth0|other', 'bob@example.com': BOB });
+    expect(subs()).toEqual({ 'Ada@Example.com': 'user_other', 'bob@example.com': BOB });
     expect(db.isTransaction).toBe(false);
   });
   it('rolls back the clearing if setting fails, so the admin and link stay', () => {
@@ -114,10 +114,10 @@ describe('runCli', () => {
     const out = { log: [], error: [] };
     return { out, io: { log: (m) => out.log.push(m), error: (m) => out.error.push(m) } };
   };
-  it('prints the account email and Auth0 user id and returns 0', () => {
+  it('prints the account email and Clerk user id and returns 0', () => {
     const { out, io } = capture();
     expect(runCli(db, ['bob@example.com', ` ${BOB} `], io)).toBe(0);
-    expect(out.log).toEqual([`bob@example.com is now the admin, linked to the Auth0 user id ${BOB}.`]);
+    expect(out.log).toEqual([`bob@example.com is now the admin, linked to the Clerk user id ${BOB}.`]);
     expect(out.error).toEqual([]);
   });
   it('prints an error and returns non-zero with no email', () => {
@@ -129,7 +129,7 @@ describe('runCli', () => {
   it('prints an error and returns non-zero with no id', () => {
     const { out, io } = capture();
     expect(runCli(db, ['bob@example.com'], io)).toBe(1);
-    expect(out.error.join()).toMatch(/Usage: npm run set-admin -- <email> <auth0-user-id>/);
+    expect(out.error.join()).toMatch(/Usage: npm run set-admin -- <email> <clerk-user-id>/);
     expect(admins()).toEqual([]);
     expect(out.log).toEqual([]);
   });
