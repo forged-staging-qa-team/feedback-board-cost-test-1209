@@ -518,3 +518,154 @@ describe('admin sign-in script: Clerk\'s outer root stays but its sign-in conten
     expect(text(t.doc)).toBe('');
   }));
 });
+
+describe('admin sign-in script: Clerk\'s sign-in content is still there but hidden (finding 2)', () => {
+  // Fake timers, so the deadline and re-checks pass without real waiting.
+  function start({ mountSignIn, timeoutMs = 1000, browserApi } = {}) {
+    const dom = new JSDOM(render(), { url: 'http://localhost/auth/login' });
+    const doc = dom.window.document;
+    if (browserApi) browserApi(dom.window);
+    const clerk = {
+      session: null,
+      load: vi.fn(async () => {}),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(clerkBox(doc)); })),
+      addListener: vi.fn(),
+    };
+    dom.window.Clerk = clerk;
+    const fetchMock = vi.fn();
+    const api = initAdminLogin(doc, fetchMock, vi.fn(), timeoutMs);
+    return { doc, clerk, fetchMock, api, mount: doc.getElementById('clerk-sign-in') };
+  }
+  const FAILED = 'Sign-in failed. Please try again.';
+  const run = async (fn) => {
+    vi.useFakeTimers();
+    try { await fn(); } finally { vi.useRealTimers(); }
+  };
+  const role = (doc) => doc.getElementById('login-status').getAttribute('role');
+
+  it.each([
+    ['the hidden attribute on the card', (card) => { card.hidden = true; }],
+    ['display: none on the card', (card) => { card.style.display = 'none'; }],
+    ['visibility: hidden on the card', (card) => { card.style.visibility = 'hidden'; }],
+    ['the hidden attribute on the form', (card) => { card.querySelector('form').hidden = true; }],
+    ['display: none on the retained root', (card) => { card.parentElement.style.display = 'none'; }],
+    ['the inert attribute on the card', (card) => { card.setAttribute('inert', ''); }],
+    ['a class a stylesheet hides', (card) => {
+      const style = card.ownerDocument.createElement('style');
+      style.textContent = '.cl-gone { display: none; }';
+      card.ownerDocument.head.appendChild(style);
+      card.classList.add('cl-gone');
+    }],
+  ])('shows the failure message when the retained card is hidden by %s, after the deadline', (_name, hide) => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe('');
+    hide(t.mount.querySelector('.cl-card'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+    expect(role(t.doc)).toBe('alert');
+    expect(t.fetchMock).not.toHaveBeenCalled();
+  }));
+
+  it('shows the failure message when the card is hidden before the deadline', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(100);
+    t.mount.querySelector('.cl-card').hidden = true;
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('shows the failure message at the deadline when the box was drawn hidden from the start', () => run(async () => {
+    const t = start({
+      mountSignIn: (el) => { const box = clerkBox(t.doc); box.style.display = 'none'; el.appendChild(box); },
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(text(t.doc)).toBe('');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('shows the failure message when a stylesheet added outside the box hides it', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    const style = t.doc.createElement('style');
+    style.textContent = '#clerk-sign-in .cl-card { display: none; }';
+    t.doc.head.appendChild(style);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('clears the failure message when the hidden card is shown again', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    const card = t.mount.querySelector('.cl-card');
+    card.hidden = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+    card.hidden = false;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe('');
+    expect(role(t.doc)).toBe('status');
+  }));
+
+  it('shows no failure when a hidden helper input sits beside the visible form', () => run(async () => {
+    const t = start({
+      mountSignIn: (el) => {
+        const box = clerkBox(t.doc);
+        box.insertAdjacentHTML('afterbegin', '<input type="password" style="display:none" tabindex="-1"><div hidden><button>Back</button></div>');
+        el.appendChild(box);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(text(t.doc)).toBe('');
+  }));
+
+  it('shows no failure when Clerk swaps a hidden card for a visible one in one step', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    const root = t.mount.firstElementChild;
+    const next = clerkCard(t.doc);
+    root.querySelector('.cl-card').hidden = true;
+    root.replaceChildren(next);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(text(t.doc)).toBe('');
+  }));
+
+  // A real browser lays the box out; jsdom does not, so its layout answers are stubbed here.
+  it('in a browser that lays out the page, counts a control with no size as unusable', () => run(async () => {
+    let collapsed = false;
+    const t = start({
+      browserApi: (win) => {
+        win.Element.prototype.checkVisibility = function () { return true; };
+        win.Element.prototype.getBoundingClientRect = function () {
+          const size = collapsed && this.closest('.cl-card') ? 0 : 20;
+          return { x: 0, y: 0, width: size, height: size, top: 0, left: 0, right: size, bottom: size };
+        };
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe('');
+    collapsed = true;
+    t.mount.querySelector('.cl-card').className = 'cl-card cl-collapsed';
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('in a browser that lays out the page, follows checkVisibility', () => run(async () => {
+    let visible = true;
+    const t = start({
+      browserApi: (win) => {
+        win.Element.prototype.checkVisibility = function () { return visible; };
+        win.Element.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 20, height: 20, top: 0, left: 0, right: 20, bottom: 20 });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe('');
+    visible = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(text(t.doc)).toBe(FAILED);
+    visible = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(text(t.doc)).toBe('');
+  }));
+});
