@@ -3078,6 +3078,30 @@ describe('status badge styling', () => {
   });
 });
 
+describe('weather line styling', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const rule = (selector) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[[\]().]/g, '\\$&')}\\s*\\{([^}]*)\\}`))[1];
+
+  it('keeps the icon on the first text line: the items never wrap apart, only the text wraps', () => {
+    const line = rule('.weather');
+    expect(line).toContain('display: flex');
+    expect(line).toContain('flex-wrap: nowrap');
+    expect(line).not.toMatch(/flex-wrap:\s*wrap/);
+    expect(line).not.toMatch(/(?:^|;)\s*flex-flow:/);
+    expect(rule('.weather-icon')).toContain('flex: none');
+    expect(rule('.weather-icon')).toMatch(/width: 1\.25em;.*height: 1\.25em/);
+    const text = rule('.weather-text');
+    expect(text).toContain('flex: 1 1 auto');
+    expect(text).toContain('min-width: 0');
+    expect(text).toContain('overflow-wrap: anywhere');
+  });
+
+  it('really hides the line while it has no reading and uses the muted color', () => {
+    expect(rule('.weather[hidden]')).toContain('display: none');
+    expect(rule('.weather')).toContain('color: var(--muted)');
+  });
+});
+
 describe('page start and the weather line', () => {
   const idea = { id: 1, title: 'First idea', description: 'D', created_at: '2024-01-02 03:04:05', votes: 2, voted: false, status: 'under_review', note: '' };
   const reading = { city: 'Berlin', temperature: 12.4, description: 'light rain', icon: '10d' };
