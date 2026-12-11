@@ -45,21 +45,23 @@ export function initAdminLogin({
     }
   };
 
-  // One request per Clerk session id, whether it is out or has ended. Only
-  // one request is out at a time; when it ends, the session Clerk holds then
-  // is checked again, so a newer session reported
-  // while it was out is sent rather than dropped.
+  // One request per Clerk session id, whether it is queued, out or has
+  // ended. Every session Clerk reports (in the listener's payload or as
+  // Clerk.session) is kept in a queue, in the order reported, and the queue
+  // is sent one request at a time, so no reported session is ever dropped.
   const attempted = new Set();
+  const queue = [];
   let busy = false;
 
-  async function send(clerk) {
-    if (busy) return;
-    const session = clerk.session;
-    if (!session) return;
+  const report = (session) => {
+    if (!session || typeof session.getToken !== 'function') return;
     const key = session.id ?? 'session';
     if (attempted.has(key)) return;
     attempted.add(key);
-    busy = true;
+    queue.push(session);
+  };
+
+  async function post(session) {
     showStatus(MESSAGES.signingIn);
     try {
       const token = await session.getToken();
@@ -80,11 +82,23 @@ export function initAdminLogin({
       }
     } catch {
       fail();
+    }
+  }
+
+  async function drain(clerk) {
+    if (busy) return;
+    busy = true;
+    try {
+      for (;;) {
+        // The session Clerk holds now, in case it changed without a report.
+        report(clerk.session);
+        const next = queue.shift();
+        if (!next) break;
+        await post(next);
+      }
     } finally {
       busy = false;
     }
-    // A session Clerk reported while this request was out, not sent yet.
-    await send(clerk);
   }
 
   // Polls for Clerk's script. After waitMs without it the failure shows, but
@@ -119,11 +133,14 @@ export function initAdminLogin({
     try {
       const clerk = await waitForClerk();
       await clerk.load();
-      await clerk.mountSignIn(mount);
-      clerk.addListener(() => {
-        send(clerk);
+      // Sessions are listened for and sent before and while the box mounts,
+      // so one reported during mounting is not missed or delayed.
+      clerk.addListener((resources) => {
+        report(resources && resources.session);
+        drain(clerk);
       });
-      await send(clerk);
+      drain(clerk);
+      await clerk.mountSignIn(mount);
     } catch {
       fail();
     }
