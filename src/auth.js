@@ -79,25 +79,26 @@ export const hashToken = (token) => createHash('sha256').update(token).digest('h
 
 const isToken = (token) => typeof token === 'string' && TOKEN_PATTERN.test(token);
 
-export const SESSION_METHODS = ['password', 'auth0'];
+export const SESSION_METHODS = ['password', 'clerk'];
 
-// `method` is how the session started: 'password' (default) or 'auth0'. An
-// 'auth0' session is bound to one Auth0 user id, stored in sessions.auth0_sub:
-// `auth0Sub` (the id that signed in) when given, else the account's link at
-// this moment. Admin rights need it to equal the account's current link.
-export function createSession(db, userId, method = 'password', now = new Date(), auth0Sub = null) {
+// `method` is how the session started: 'password' (default) or 'clerk'. A
+// 'clerk' session is bound to one Clerk user id, stored in
+// sessions.clerk_user_id: `clerkUserId` (the id that signed in) when given,
+// else the account's link at this moment. Admin rights need it to equal the
+// account's current link.
+export function createSession(db, userId, method = 'password', now = new Date(), clerkUserId = null) {
   if (!SESSION_METHODS.includes(method)) throw new TypeError('invalid session method');
-  if (auth0Sub !== null && (method !== 'auth0' || typeof auth0Sub !== 'string' || auth0Sub === '')) {
-    throw new TypeError('only an auth0 session has an Auth0 user id');
+  if (clerkUserId !== null && (method !== 'clerk' || typeof clerkUserId !== 'string' || clerkUserId === '')) {
+    throw new TypeError('only a clerk session has a Clerk user id');
   }
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
   db.prepare(
-    `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method, auth0_sub)
-     VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'auth0' THEN COALESCE(?, (SELECT auth0_sub FROM users WHERE id = ?)) END)`,
-  ).run(hashToken(token), userId, createdAt, expiresAt, method, method, auth0Sub, userId);
+    `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, method, clerk_user_id)
+     VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'clerk' THEN COALESCE(?, (SELECT clerk_user_id FROM users WHERE id = ?)) END)`,
+  ).run(hashToken(token), userId, createdAt, expiresAt, method, method, clerkUserId, userId);
   return { token, expiresAt };
 }
 
@@ -107,7 +108,7 @@ export function getSessionUser(db, token, now = new Date()) {
   if (!isToken(token)) return null;
   const tokenHash = hashToken(token);
   const row = db
-    .prepare('SELECT users.id AS id, users.email AS email, users.is_admin AS is_admin, users.auth0_sub AS auth0_sub, sessions.method AS method, sessions.auth0_sub AS session_auth0_sub, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
+    .prepare('SELECT users.id AS id, users.email AS email, users.is_admin AS is_admin, users.clerk_user_id AS clerk_user_id, sessions.method AS method, sessions.clerk_user_id AS session_clerk_user_id, sessions.expires_at AS expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?')
     .get(tokenHash);
   if (!row) return null;
   if (row.expires_at <= now.toISOString()) {
@@ -115,15 +116,15 @@ export function getSessionUser(db, token, now = new Date()) {
     return null;
   }
   // Admin is read from the database on every request, never from the cookie: the
-  // account must be the admin, be linked to an Auth0 user, and this session must
-  // have started with Auth0 as that same linked user. A password session, or an
-  // Auth0 session started under an earlier link, is only ever a voter.
+  // account must be the admin, be linked to a Clerk user, and this session must
+  // have started with Clerk as that same linked user. A password session, or a
+  // Clerk session started under an earlier link, is only ever a voter.
   const isAdmin =
     Number(row.is_admin) === 1 &&
-    typeof row.auth0_sub === 'string' &&
-    row.auth0_sub !== '' &&
-    row.method === 'auth0' &&
-    row.session_auth0_sub === row.auth0_sub;
+    typeof row.clerk_user_id === 'string' &&
+    row.clerk_user_id !== '' &&
+    row.method === 'clerk' &&
+    row.session_clerk_user_id === row.clerk_user_id;
   return { id: Number(row.id), email: row.email, isAdmin };
 }
 
@@ -170,43 +171,6 @@ export function sessionCookie(token, env = process.env) {
 
 export function clearSessionCookie(env = process.env) {
   return cookie('', 0, env);
-}
-
-// The Auth0 login cookie: a random value whose SHA-256 hash keys one row of
-// auth0_login_transactions. It never holds the PKCE verifier or the nonce.
-// Path=/auth so only /auth/login and /auth/callback ever see it.
-export const LOGIN_COOKIE = 'auth0_login';
-export const LOGIN_MAX_AGE_SECONDS = 10 * 60;
-
-export function newLoginToken() {
-  return randomBytes(TOKEN_BYTES).toString('base64url');
-}
-
-// The login cookie's value from a Cookie header, or null when missing or malformed.
-export function readLoginCookie(cookieHeader) {
-  if (typeof cookieHeader !== 'string') return null;
-  for (const pair of cookieHeader.split(';')) {
-    const eq = pair.indexOf('=');
-    if (eq === -1 || pair.slice(0, eq).trim() !== LOGIN_COOKIE) continue;
-    const value = pair.slice(eq + 1).trim();
-    if (isToken(value)) return value;
-  }
-  return null;
-}
-
-function loginCookieHeader(value, maxAge, env) {
-  const parts = [`${LOGIN_COOKIE}=${value}`, 'HttpOnly', 'SameSite=Lax', 'Path=/auth', `Max-Age=${maxAge}`];
-  if (cookieSecure(env)) parts.push('Secure');
-  return parts.join('; ');
-}
-
-export function loginCookie(value, env = process.env) {
-  if (!isToken(value)) throw new TypeError('invalid login token');
-  return loginCookieHeader(value, LOGIN_MAX_AGE_SECONDS, env);
-}
-
-export function clearLoginCookie(env = process.env) {
-  return loginCookieHeader('', 0, env);
 }
 
 // Sets req.user to the signed-in { id, email, isAdmin }, or null when signed out.
