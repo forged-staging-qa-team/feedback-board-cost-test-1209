@@ -15,11 +15,14 @@ const USAGE = 'Usage: npm run set-admin -- <email> <clerk-user-id>';
 // unbinds that account's Clerk sessions (trigger in src/db.js).
 export function setAdmin(db, email, clerkUserId) {
   if (typeof email !== 'string' || email.trim() === '') return { ok: false, error: USAGE };
-  if (typeof clerkUserId !== 'string' || clerkUserId.trim() === '') return { ok: false, error: USAGE };
-  const sub = clerkUserId.trim();
-  if ([...sub].length > 255) return { ok: false, error: 'The Clerk user id must be 1 to 255 characters.' };
+  if (typeof clerkUserId !== 'string') return { ok: false, error: USAGE };
+  // Check the argument as given: trim() also strips tabs and line breaks, which
+  // would hide a leading or trailing control character.
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(sub)) return { ok: false, error: 'The Clerk user id must not contain control characters.' };
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(clerkUserId)) return { ok: false, error: 'The Clerk user id must not contain control characters.' };
+  const sub = clerkUserId.trim();
+  if (sub === '') return { ok: false, error: USAGE };
+  if ([...sub].length > 255) return { ok: false, error: 'The Clerk user id must be 1 to 255 characters.' };
   const wanted = email.trim();
   db.exec('BEGIN IMMEDIATE');
   try {

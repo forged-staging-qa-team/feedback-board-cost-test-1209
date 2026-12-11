@@ -88,6 +88,14 @@ describe('setAdmin', () => {
     expect(admins()).toEqual(['bob@example.com']);
     expect(subs()['Ada@Example.com']).toBeNull();
   });
+  it.each([['\nuser_a'], ['user_a\n'], ['\tuser_a'], ['user_a\t'], ['\ruser_a'], ['user_a\r'], [' \u0000user_a '], ['user_a\u0085']])('refuses an id with a leading, trailing or embedded control character (%j)', (id) => {
+    setAdmin(db, 'bob@example.com', BOB);
+    const res = setAdmin(db, 'ada@example.com', id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/control/);
+    expect(admins()).toEqual(['bob@example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': null, 'bob@example.com': BOB });
+  });
   it('refuses an email with no account, creates none and keeps the current admin and link', () => {
     setAdmin(db, 'bob@example.com', BOB);
     const res = setAdmin(db, 'nobody@example.com', 'user_x');
@@ -129,6 +137,15 @@ describe('runCli', () => {
     expect(runCli(db, ['bob@example.com', ` ${BOB} `], io)).toBe(0);
     expect(out.log).toEqual([`bob@example.com is now the admin, linked to the Clerk user id ${BOB}.`]);
     expect(out.error).toEqual([]);
+  });
+  it.each([['\nuser_new'], ['user_new\n'], ['\tuser_new'], ['user_new\r'], ['user_\tnew']])('returns non-zero and keeps the admin and links for an id with a control character (%j)', (id) => {
+    setAdmin(db, 'ada@example.com', ADA);
+    const { out, io } = capture();
+    expect(runCli(db, ['bob@example.com', id], io)).toBe(1);
+    expect(out.error.join()).toMatch(/control/);
+    expect(out.log).toEqual([]);
+    expect(admins()).toEqual(['Ada@Example.com']);
+    expect(subs()).toEqual({ 'Ada@Example.com': ADA, 'bob@example.com': null });
   });
   it('prints an error and returns non-zero with no email', () => {
     const { out, io } = capture();
