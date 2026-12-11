@@ -264,3 +264,153 @@ describe('admin sign-in script: redirects (finding 1)', () => {
     expect(t.fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('admin sign-in script: the status line follows the sign-in box after start-up (findings 2, 3, 4)', () => {
+  // Fake timers and promises resolved by hand, so nothing depends on real waits.
+  function start({ load, mountSignIn, session = null, timeoutMs = 1000, defineClerk = true } = {}) {
+    const dom = new JSDOM(render(), { url: 'http://localhost/auth/login' });
+    const doc = dom.window.document;
+    let listener;
+    const clerk = {
+      session,
+      load: vi.fn(load || (async () => {})),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(doc.createElement('div')); })),
+      addListener: vi.fn((fn) => { listener = fn; }),
+    };
+    if (defineClerk) dom.window.Clerk = clerk;
+    const fetchMock = vi.fn(async () => ({ status: 200 }));
+    const navigate = vi.fn();
+    const api = initAdminLogin(doc, fetchMock, navigate, timeoutMs);
+    const mount = doc.getElementById('clerk-sign-in');
+    return {
+      dom, doc, clerk, fetchMock, navigate, api, mount,
+      signIn: (s) => { clerk.session = s; listener(); },
+    };
+  }
+  const slowLoad = () => {
+    let finish;
+    return { load: () => new Promise((r) => { finish = r; }), finish: () => finish() };
+  };
+  const FAILED = 'Sign-in failed. Please try again.';
+  const run = async (fn) => {
+    vi.useFakeTimers();
+    try { await fn(); } finally { vi.useRealTimers(); }
+  };
+
+  // Finding 2: a box that was there at the deadline and later goes away.
+  it('shows the failure message when the mounted sign-in box disappears after the deadline', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe('');
+    t.mount.replaceChildren();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+    expect(t.doc.getElementById('login-status').getAttribute('role')).toBe('alert');
+    expect(t.fetchMock).not.toHaveBeenCalled();
+  }));
+
+  it('shows the failure message when the sign-in box disappears before the deadline', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(100);
+    t.mount.replaceChildren();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe(FAILED);
+  }));
+
+  it('shows no failure when Clerk swaps the box\'s contents in one step', () => run(async () => {
+    const t = start();
+    await vi.advanceTimersByTimeAsync(1100);
+    t.mount.replaceChildren(t.doc.createElement('div'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(text(t.doc)).toBe('');
+  }));
+
+  it('keeps "Signing you in…" when the box goes away after the token was sent', () => run(async () => {
+    const t = start();
+    t.fetchMock.mockImplementation(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(1100);
+    t.signIn(sessionWith());
+    await vi.advanceTimersByTimeAsync(0);
+    t.mount.replaceChildren();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe('Signing you in\u2026');
+    expect(t.fetchMock).toHaveBeenCalledTimes(1);
+  }));
+
+  // Finding 4: a box that arrives after the deadline clears the stale failure.
+  it('clears the failure message when the sign-in box appears after the deadline', () => run(async () => {
+    const t = start({ mountSignIn: () => {} });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+    t.mount.appendChild(t.doc.createElement('div'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text(t.doc)).toBe('');
+    expect(t.doc.getElementById('login-status').getAttribute('role')).toBe('status');
+    expect(t.doc.getElementById('login-status').classList.contains('error')).toBe(false);
+  }));
+
+  it('mounts the box and clears the failure when Clerk finishes loading after the deadline', () => run(async () => {
+    const slow = slowLoad();
+    const t = start({ load: slow.load });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+    slow.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.clerk.mountSignIn).toHaveBeenCalledTimes(1);
+    expect(text(t.doc)).toBe('');
+    expect(t.fetchMock).not.toHaveBeenCalled();
+  }));
+
+  it('keeps the failure message when Clerk\'s load fails, even after the deadline', () => run(async () => {
+    const t = start({ load: async () => { throw new Error('boom'); } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(text(t.doc)).toBe(FAILED);
+    expect(t.clerk.mountSignIn).not.toHaveBeenCalled();
+  }));
+
+  // Finding 3: a session reported after the deadline is still handed over.
+  it('hands over an existing session reported by a load that finishes after the deadline', () => run(async () => {
+    const slow = slowLoad();
+    const t = start({ load: slow.load });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+    t.clerk.session = sessionWith('tok_late');
+    slow.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(t.fetchMock.mock.calls[0][1].body)).toEqual({ token: 'tok_late' });
+    expect(t.navigate).toHaveBeenCalledWith('/admin');
+  }));
+
+  it('hands over a session when Clerk\'s script itself arrives after the deadline', () => run(async () => {
+    const t = start({ defineClerk: false });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(t.doc)).toBe(FAILED);
+    t.clerk.session = sessionWith('tok_script');
+    t.dom.window.Clerk = t.clerk;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.fetchMock).toHaveBeenCalledTimes(1);
+    expect(t.navigate).toHaveBeenCalledWith('/admin');
+  }));
+
+  it('hands over a sign-in made in a box that appeared after the deadline, once', () => run(async () => {
+    const t = start({ mountSignIn: () => {} });
+    await vi.advanceTimersByTimeAsync(1100);
+    t.mount.appendChild(t.doc.createElement('div'));
+    t.signIn(sessionWith());
+    t.signIn(sessionWith());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.fetchMock).toHaveBeenCalledTimes(1);
+    expect(t.navigate).toHaveBeenCalledWith('/admin');
+  }));
+
+  it('sends nothing when a load that finishes after the deadline has no session', () => run(async () => {
+    const slow = slowLoad();
+    const t = start({ load: slow.load });
+    await vi.advanceTimersByTimeAsync(1100);
+    slow.finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(t.fetchMock).not.toHaveBeenCalled();
+    expect(t.navigate).not.toHaveBeenCalled();
+  }));
+});
