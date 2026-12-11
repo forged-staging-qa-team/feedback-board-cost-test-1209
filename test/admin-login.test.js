@@ -201,3 +201,124 @@ describe('admin sign-in script', () => {
 });
 
 function recoverAll() { doc.getElementById('clerk-error').hidden = true; }
+
+// Deterministic timing tests: fake timers and promises resolved by hand.
+describe('admin sign-in script timing', () => {
+  const microFlush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  const deferred = () => { let resolve, reject; const p = new Promise((res, rej) => { resolve = res; reject = rej; }); return { p, resolve, reject }; };
+  const startFake = (opts = {}) => initAdminLogin({
+    doc, win: { location: { assign }, setTimeout: (...a) => setTimeout(...a) },
+    fetchImpl: fetchMock, getClerk: () => clerk, waitMs: 1000, pollMs: 50, ...opts,
+  });
+  const tokens = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).token);
+  const sessionWith = (id, token) => ({ id, getToken: vi.fn(() => Promise.resolve(token)) });
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('sends a newer session reported while the first request is out, once the first fails', async () => {
+    const first = deferred();
+    fetchMock.mockImplementationOnce(() => first.p).mockImplementation(() => reply(200));
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    startFake();
+    await microFlush();
+    expect(tokens()).toEqual(['token-a']);
+    clerk.session = sessionWith('b', 'token-b');
+    listeners[0]({});
+    await microFlush();
+    expect(tokens()).toEqual(['token-a']);
+    first.resolve({ status: 403, type: 'basic', redirected: false });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b']);
+    expect(assign).toHaveBeenCalledWith('/admin');
+  });
+
+  it('sends a newer session reported while getToken is still running for the first', async () => {
+    const tokenA = deferred();
+    clerk = makeClerk({ id: 'a', getToken: () => tokenA.p });
+    fetchMock.mockImplementationOnce(() => Promise.reject(new Error('offline'))).mockImplementation(() => reply(403));
+    startFake();
+    await microFlush();
+    clerk.session = sessionWith('b', 'token-b');
+    listeners[0]({});
+    tokenA.resolve('token-a');
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b']);
+    expect(status()).toBe('This Clerk account is not the admin for this board.');
+  });
+
+  it('does not send the same session twice, nor a newer one after the first succeeded', async () => {
+    const first = deferred();
+    fetchMock.mockImplementationOnce(() => first.p).mockImplementation(() => reply(200));
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    startFake();
+    await microFlush();
+    listeners[0]({});
+    listeners[0]({});
+    clerk.session = sessionWith('b', 'token-b');
+    listeners[0]({});
+    first.resolve({ status: 200, type: 'basic', redirected: false });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a']);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('mounts and sends the session when Clerk arrives after the wait has timed out', async () => {
+    clerk = undefined;
+    startFake();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(status()).toBe('Sign-in failed. Please try again.');
+    clerk = makeClerk(sessionWith('late', 'late-token'));
+    await vi.advanceTimersByTimeAsync(100);
+    await microFlush();
+    expect(clerk.mountSignIn).toHaveBeenCalledTimes(1);
+    expect(tokens()).toEqual(['late-token']);
+    expect(assign).toHaveBeenCalledWith('/admin');
+  });
+
+  it('clears the failure when Clerk arrives late without a session, then sends a later session', async () => {
+    clerk = undefined;
+    startFake();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status()).toBe('Sign-in failed. Please try again.');
+    clerk = makeClerk(null);
+    await vi.advanceTimersByTimeAsync(100);
+    await microFlush();
+    expect(clerk.mountSignIn).toHaveBeenCalledTimes(1);
+    expect(status()).toBe('');
+    expect(fetchMock).not.toHaveBeenCalled();
+    clerk.session = sessionWith('s', 'tok-s');
+    listeners[0]({});
+    await microFlush();
+    expect(tokens()).toEqual(['tok-s']);
+  });
+
+  it('shows no failure when Clerk arrives before the timeout, and the failure when it never arrives', async () => {
+    clerk = undefined;
+    startFake();
+    await vi.advanceTimersByTimeAsync(500);
+    clerk = makeClerk(null);
+    await vi.advanceTimersByTimeAsync(2000);
+    await microFlush();
+    expect(clerk.mountSignIn).toHaveBeenCalledTimes(1);
+    expect(status()).toBe('');
+
+    doc.getElementById('clerk-status').textContent = '';
+    clerk = undefined;
+    const getClerk = vi.fn(() => undefined);
+    startFake({ getClerk });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(status()).toBe('');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(status()).toBe('Sign-in failed. Please try again.');
+  });
+
+  it('shows the failure in the status line when mountSignIn rejects asynchronously', async () => {
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    clerk.mountSignIn.mockImplementation(() => Promise.reject(new Error('mount rejected')));
+    startFake();
+    await microFlush();
+    expect(status()).toBe('Sign-in failed. Please try again.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
