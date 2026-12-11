@@ -437,6 +437,32 @@ describe('admin flag', () => {
     expect(await me(token)).toEqual({ email: 'admin@b.co', admin: true });
   });
 
+  it('keeps every session row through the rebuild, even one whose account no longer exists, from both older schemas', () => {
+    // Orphaned rows can only be left by a connection that had foreign keys off;
+    // the upgrade must still copy them, never silently drop them.
+    const cases = [
+      { file: auth0Db(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01','auth0','auth0|x'), ('orphan-pw',8,'2024-03-02','2999-03-02','password',NULL)" },
+      { file: oldDb(), extra: "('orphan-a0',9,'2024-03-01','2999-03-01'), ('orphan-pw',8,'2024-03-02','2999-03-02')" },
+    ];
+    for (const { file, extra } of cases) {
+      const old = new DatabaseSync(file, { enableForeignKeyConstraints: false });
+      old.exec(`INSERT INTO sessions VALUES ${extra}`);
+      const before = old.prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions ORDER BY token_hash').all().map((r) => ({ ...r }));
+      old.close();
+      expect(before.map((r) => r.token_hash)).toEqual(expect.arrayContaining(['orphan-a0', 'orphan-pw']));
+      for (let k = 0; k < 2; k++) {
+        const db = openDatabase(file);
+        expect(db.prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions ORDER BY token_hash').all().map((r) => ({ ...r }))).toEqual(before);
+        expect(db.prepare("SELECT DISTINCT method FROM sessions").all().map((r) => r.method)).toEqual(['password']);
+        expect(db.prepare('SELECT COUNT(*) c FROM sessions WHERE clerk_user_id IS NOT NULL').get().c).toBe(0);
+        // Foreign keys are back on once the upgrade is done.
+        expect(db.prepare('PRAGMA foreign_keys').get().foreign_keys).toBe(1);
+        expect(() => db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('new-orphan', 999, 'n', 'e')").run()).toThrow(/FOREIGN KEY/);
+        db.close();
+      }
+    }
+  });
+
   it('a failed upgrade leaves the old schema and every row exactly as they were', () => {
     const f = auth0Db();
     const old = new DatabaseSync(f);
