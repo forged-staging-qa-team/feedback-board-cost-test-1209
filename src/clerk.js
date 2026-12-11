@@ -7,8 +7,6 @@ import { createClerkClient, verifyToken as clerkVerifyToken } from '@clerk/backe
 // on, and neither the token nor the secret key is put in any message or log line.
 
 export const CLERK_TIMEOUT_MS = 10_000;
-// The same allowance @clerk/backend gives for clock differences with Clerk.
-export const CLOCK_SKEW_MS = 5_000;
 export const SIGN_IN_FAILED = 'Admin sign-in failed.';
 
 export class ClerkError extends Error {
@@ -22,6 +20,9 @@ export class ClerkError extends Error {
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 // A plain host name with at least one dot: no port, path, user, scheme or IP literal tricks.
 const HOST = new RegExp(`^${LABEL}(?:\\.${LABEL})+$`, 'i');
+// A last label that URL parsers read as a number (decimal, octal or 0x hex) makes the
+// whole host an IPv4 address (127.0.0.1, 0x7f.0.0.1, 1.2.3), not a plain host name.
+const NUMERIC_LABEL = /^(?:\d+|0x[0-9a-f]*)$/i;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const PUBLISHABLE = /^pk_(test|live)_(.+)$/;
 const SECRET = /^sk_(test|live)_[A-Za-z0-9_-]+$/;
@@ -37,12 +38,15 @@ export function parsePublishableKey(value) {
   const encoded = match[2];
   if (!BASE64.test(encoded)) return null;
   const bytes = Buffer.from(encoded, 'base64');
-  // Refuse anything that does not round-trip, so stray characters are not ignored.
-  if (bytes.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) return null;
+  // Refuse anything that does not round-trip, so stray characters and extra or
+  // short padding are not ignored: only the exact padded or the unpadded form passes.
+  const canonical = bytes.toString('base64');
+  if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) return null;
   const text = bytes.toString('latin1');
   if (!text.endsWith('$')) return null;
   const host = text.slice(0, -1);
   if (host.length > 253 || !HOST.test(host)) return null;
+  if (NUMERIC_LABEL.test(host.slice(host.lastIndexOf('.') + 1))) return null;
   return { env: match[1], frontendApi: host.toLowerCase() };
 }
 
@@ -168,11 +172,17 @@ export function createClerk({ settings = null, verifyToken, getSession, timeoutM
       if (payload.azp !== authorizedParty) throw new Error('azp');
       const { sub, sid, exp } = payload;
       if (typeof sub !== 'string' || !sub || typeof sid !== 'string' || !sid) throw new Error('claims');
-      if (typeof exp !== 'number' || exp * 1000 + CLOCK_SKEW_MS <= now()) throw new Error('expired');
+      // No grace period here (@clerk/backend alone allows 5 seconds), and the
+      // expiry is checked again once Clerk has answered, so a token that runs
+      // out while the session is being looked up is refused too.
+      if (typeof exp !== 'number' || !Number.isFinite(exp)) throw new Error('exp');
+      const expiresAt = exp * 1000;
+      if (expiresAt <= now()) throw new Error('expired');
 
       const session = await withTimeout((signal) => doGetSession(sid, { signal }));
       if (!session || session.status !== 'active' || session.userId !== sub) throw new Error('session');
       if (typeof session.id === 'string' && session.id !== sid) throw new Error('session id');
+      if (expiresAt <= now()) throw new Error('expired');
       return sub;
     } catch {
       throw new ClerkError();
