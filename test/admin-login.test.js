@@ -311,11 +311,101 @@ describe('admin sign-in script timing', () => {
   });
 
   it('shows the failure in the status line when mountSignIn rejects asynchronously', async () => {
-    clerk = makeClerk(sessionWith('a', 'token-a'));
+    clerk = makeClerk(null);
     clerk.mountSignIn.mockImplementation(() => Promise.reject(new Error('mount rejected')));
     startFake();
     await microFlush();
     expect(status()).toBe('Sign-in failed. Please try again.');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Finding 1: every session reported while a request is out is kept and
+  // sent in turn, not only the one Clerk holds when the request ends.
+  it('sends every session reported while one request is out, each once and in order', async () => {
+    const first = deferred();
+    fetchMock.mockImplementationOnce(() => first.p).mockImplementation(() => reply(403));
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    startFake();
+    await microFlush();
+    for (const id of ['b', 'c', 'd']) {
+      clerk.session = sessionWith(id, `token-${id}`);
+      listeners[0]({ session: clerk.session });
+    }
+    listeners[0]({ session: clerk.session });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a']);
+    first.resolve({ status: 403, type: 'basic', redirected: false });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b', 'token-c', 'token-d']);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
+    expect(status()).toBe('This Clerk account is not the admin for this board.');
+  });
+
+  it('sends a session reported only in the listener payload, even after Clerk moved on', async () => {
+    const first = deferred();
+    fetchMock.mockImplementationOnce(() => first.p).mockImplementation(() => reply(200));
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    startFake();
+    await microFlush();
+    const b = sessionWith('b', 'token-b');
+    clerk.session = sessionWith('c', 'token-c');
+    listeners[0]({ session: b });
+    first.resolve({ status: 500, type: 'basic', redirected: false });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b', 'token-c']);
+    expect(assign).toHaveBeenCalledWith('/admin');
+  });
+
+  it('sends a single session once when nothing else is reported', async () => {
+    const first = deferred();
+    fetchMock.mockImplementationOnce(() => first.p);
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    startFake();
+    await microFlush();
+    listeners[0]({ session: clerk.session });
+    first.resolve({ status: 200, type: 'basic', redirected: false });
+    await microFlush();
+    listeners[0]({ session: clerk.session });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a']);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  // Finding 5: sessions are handled while mountSignIn is still pending.
+  it('sends a session present on load and one reported while the box is still mounting', async () => {
+    const mounting = deferred();
+    clerk = makeClerk(sessionWith('a', 'token-a'));
+    clerk.mountSignIn.mockImplementation(() => mounting.p);
+    fetchMock.mockImplementation(() => reply(403));
+    startFake();
+    await microFlush();
+    expect(clerk.addListener).toHaveBeenCalledTimes(1);
+    expect(tokens()).toEqual(['token-a']);
+    clerk.session = sessionWith('b', 'token-b');
+    listeners[0]({ session: clerk.session });
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b']);
+    mounting.resolve();
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b']);
+    expect(status()).toBe('This Clerk account is not the admin for this board.');
+  });
+
+  it('sends a session first reported while mounting, and still shows a later mount rejection', async () => {
+    const mounting = deferred();
+    clerk = makeClerk(null);
+    clerk.mountSignIn.mockImplementation(() => mounting.p);
+    fetchMock.mockImplementation(() => reply(503));
+    startFake();
+    await microFlush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    clerk.session = sessionWith('s', 'token-s');
+    listeners[0]({ session: clerk.session });
+    await microFlush();
+    expect(tokens()).toEqual(['token-s']);
+    expect(status()).toBe("Admin sign-in isn't set up yet.");
+    mounting.reject(new Error('mount rejected'));
+    await microFlush();
+    expect(status()).toBe('Sign-in failed. Please try again.');
   });
 });
