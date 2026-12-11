@@ -163,3 +163,104 @@ describe('admin sign-in script', () => {
     expect(t.doc.getElementById('login-status').children).toHaveLength(0);
   });
 });
+
+describe('admin sign-in script: stalled or failed start-up (finding 2)', () => {
+  // Fake timers, so the deadlines pass without real waiting.
+  function start({ load, mountSignIn, timeoutMs = 1000 } = {}) {
+    const dom = new JSDOM(render(), { url: 'http://localhost/auth/login' });
+    const doc = dom.window.document;
+    const clerk = {
+      session: null,
+      load: vi.fn(load || (async () => {})),
+      mountSignIn: vi.fn(mountSignIn || ((el) => { el.appendChild(doc.createElement('div')); })),
+      addListener: vi.fn(),
+    };
+    dom.window.Clerk = clerk;
+    const fetchMock = vi.fn();
+    const api = initAdminLogin(doc, fetchMock, vi.fn(), timeoutMs);
+    return { doc, clerk, fetchMock, api };
+  }
+
+  it('shows the failure message when Clerk\'s load never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = start({ load: () => new Promise(() => {}) });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(text(t.doc)).toBe('');
+      await vi.advanceTimersByTimeAsync(2);
+      expect(text(t.doc)).toBe('Sign-in failed. Please try again.');
+      expect(t.clerk.mountSignIn).not.toHaveBeenCalled();
+      expect(t.fetchMock).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows the failure message when the sign-in box never appears after mounting', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = start({ mountSignIn: () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.clerk.mountSignIn).toHaveBeenCalledTimes(1);
+      expect(text(t.doc)).toBe('');
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(text(t.doc)).toBe('Sign-in failed. Please try again.');
+      await t.api.ready;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows the failure message when Clerk\'s sign-in box fails to load in the background', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = start({ mountSignIn: () => { Promise.reject(new Error('UI failed')).catch(() => {}); } });
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(text(t.doc)).toBe('Sign-in failed. Please try again.');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows no failure when the box appears a little after mounting', async () => {
+    vi.useFakeTimers();
+    try {
+      let el;
+      const t = start({ mountSignIn: (m) => { el = m; } });
+      await vi.advanceTimersByTimeAsync(500);
+      el.appendChild(t.doc.createElement('div'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(text(t.doc)).toBe('');
+      await t.api.ready;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows no failure when Clerk loads slowly but within the time limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = start({ load: () => new Promise((r) => setTimeout(r, 800)) });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(t.clerk.mountSignIn).toHaveBeenCalledTimes(1);
+      expect(text(t.doc)).toBe('');
+      await t.api.ready;
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('admin sign-in script: redirects (finding 1)', () => {
+  it('asks fetch to refuse redirects, so the token never follows one', async () => {
+    const t = setup();
+    await t.api.ready;
+    t.signIn(sessionWith());
+    await flush();
+    expect(t.fetchMock.mock.calls[0][1].redirect).toBe('error');
+  });
+
+  it.each([
+    ['a refused redirect (fetch rejects)', async () => { throw new TypeError('redirect'); }],
+    ['a manual redirect answer', async () => ({ status: 0, type: 'opaqueredirect' })],
+    ['an answer that was redirected', async () => ({ status: 200, redirected: true })],
+  ])('treats %s as a failure and does not go to /admin', async (_name, fetchImpl) => {
+    const t = setup({ fetchImpl });
+    await t.api.ready;
+    t.signIn(sessionWith());
+    await flush();
+    expect(text(t.doc)).toBe('Sign-in failed. Please try again.');
+    expect(t.navigate).not.toHaveBeenCalled();
+    expect(t.fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
