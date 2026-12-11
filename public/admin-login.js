@@ -46,15 +46,14 @@ export function initAdminLogin({
   };
 
   // One request per Clerk session id, whether it is out or has ended. Only
-  // one request is out at a time; when it ends without signing in, the
-  // session Clerk holds then is checked again, so a newer session reported
+  // one request is out at a time; when it ends, the session Clerk holds then
+  // is checked again, so a newer session reported
   // while it was out is sent rather than dropped.
   const attempted = new Set();
   let busy = false;
-  let signedIn = false;
 
   async function send(clerk) {
-    if (busy || signedIn) return;
+    if (busy) return;
     const session = clerk.session;
     if (!session) return;
     const key = session.id ?? 'session';
@@ -75,7 +74,6 @@ export function initAdminLogin({
       if (!res || res.type === 'opaqueredirect' || res.type === 'opaque' || res.redirected) {
         fail();
       } else if (res.status === 200) {
-        signedIn = true;
         win.location.assign('/admin');
       } else {
         fail(BY_STATUS[res.status] || MESSAGES.failed);
@@ -85,7 +83,8 @@ export function initAdminLogin({
     } finally {
       busy = false;
     }
-    if (!signedIn) await send(clerk);
+    // A session Clerk reported while this request was out, not sent yet.
+    await send(clerk);
   }
 
   // Polls for Clerk's script. After waitMs without it the failure shows, but

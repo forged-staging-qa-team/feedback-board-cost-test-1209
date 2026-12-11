@@ -241,7 +241,7 @@ describe('admin sign-in script timing', () => {
     expect(status()).toBe('This Clerk account is not the admin for this board.');
   });
 
-  it('does not send the same session twice, nor a newer one after the first succeeded', async () => {
+  it('does not send the same session twice, and sends a newer one reported during a successful request once', async () => {
     const first = deferred();
     fetchMock.mockImplementationOnce(() => first.p).mockImplementation(() => reply(200));
     clerk = makeClerk(sessionWith('a', 'token-a'));
@@ -251,10 +251,13 @@ describe('admin sign-in script timing', () => {
     listeners[0]({});
     clerk.session = sessionWith('b', 'token-b');
     listeners[0]({});
+    expect(tokens()).toEqual(['token-a']);
     first.resolve({ status: 200, type: 'basic', redirected: false });
     await microFlush();
-    expect(tokens()).toEqual(['token-a']);
-    expect(assign).toHaveBeenCalledTimes(1);
+    listeners[0]({});
+    await microFlush();
+    expect(tokens()).toEqual(['token-a', 'token-b']);
+    expect(assign).toHaveBeenCalledWith('/admin');
   });
 
   it('mounts and sends the session when Clerk arrives after the wait has timed out', async () => {
