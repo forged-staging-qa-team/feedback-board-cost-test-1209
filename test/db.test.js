@@ -231,6 +231,30 @@ describe('admin flag', () => {
   const auth0Db = () => fixtureCopy('legacy-auth0.sqlite');
   const auth0OrphansDb = () => fixtureCopy('legacy-auth0-orphans.sqlite');
 
+  it('the prebuilt Auth0 fixtures hold the pre-Clerk schema and rows the upgrade tests rely on', () => {
+    for (const [file, orphans] of [[auth0Db(), []], [auth0OrphansDb(), ['orphan-a0', 'orphan-pw']]]) {
+      const d = new DatabaseSync(file, { readOnly: true });
+      expect(d.prepare('PRAGMA table_info(users)').all().map((c) => c.name)).toContain('auth0_sub');
+      expect(d.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name))
+        .toEqual(['token_hash', 'user_id', 'created_at', 'expires_at', 'method', 'auth0_sub']);
+      const names = d.prepare('SELECT name FROM sqlite_master').all().map((r) => r.name);
+      expect(names).toEqual(expect.arrayContaining(['users_auth0_sub', 'users_auth0_sub_unbinds_sessions', 'auth0_login_transactions', 'users_one_admin']));
+      expect(d.prepare('SELECT id, is_admin, auth0_sub IS NOT NULL linked FROM users ORDER BY id').all().map((r) => ({ ...r })))
+        .toEqual([{ id: 1, is_admin: 1, linked: 1 }, { id: 2, is_admin: 0, linked: 0 }]);
+      expect(d.prepare('SELECT token_hash, method, auth0_sub IS NOT NULL bound FROM sessions ORDER BY token_hash').all().map((r) => ({ ...r })))
+        .toEqual([
+          { token_hash: 'a0-admin', method: 'auth0', bound: 1 },
+          { token_hash: 'a0-unbound', method: 'auth0', bound: 0 },
+          ...orphans.map((t) => ({ token_hash: t, method: t === 'orphan-a0' ? 'auth0' : 'password', bound: t === 'orphan-a0' ? 1 : 0 })),
+          { token_hash: 'pw-admin', method: 'password', bound: 0 },
+          { token_hash: 'pw-voter', method: 'password', bound: 0 },
+        ]);
+      expect(d.prepare('SELECT COUNT(*) c FROM auth0_login_transactions').get().c).toBe(1);
+      expect(d.prepare('SELECT changed_by_user_id FROM idea_history ORDER BY id').all().map((r) => r.changed_by_user_id)).toEqual([1, null]);
+      d.close();
+    }
+  });
+
   it('adds is_admin to a pre-existing database, all accounts not admin, other rows unchanged, and reopens', () => {
     const f = oldDb();
     const first = openDatabase(f);
