@@ -25,12 +25,22 @@ export function foldEmail(email) {
   return Array.from(email.normalize('NFD'), foldCodePoint).join('').normalize('NFC');
 }
 
-export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH) {
-  if (file !== ':memory:') mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA foreign_keys = ON');
-  // Must be registered on every connection before users is written to.
-  db.function('email_fold', { deterministic: true }, foldEmail);
+const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+
+// Sessions table, in its final form. method is how the session started; a
+// 'clerk' session is bound to the Clerk user id it signed in as (NULL for
+// password sessions and for Clerk sessions unbound by a link change).
+const SESSIONS_TABLE = `
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'clerk')),
+      clerk_user_id TEXT
+    `;
+const SESSION_COLUMNS = ['token_hash', 'user_id', 'created_at', 'expires_at', 'method', 'clerk_user_id'];
+
+function migrate(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS ideas (
       id INTEGER PRIMARY KEY,
@@ -46,12 +56,7 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
       created_at TEXT NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_folded ON users (email_fold(email));
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
-    );
+    CREATE TABLE IF NOT EXISTS sessions (${SESSIONS_TABLE});
     CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at);
     CREATE TABLE IF NOT EXISTS votes (
       user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -63,52 +68,58 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
   `);
   // Idempotent upgrade: databases created before admin existed lack the column.
   // ALTER TABLE ADD COLUMN keeps every row as is (no table rebuild or copy).
-  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
+  if (!columns(db, 'users').includes('is_admin')) {
     db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   }
-  // Idempotent upgrade: Auth0 user id linked to an account by a server command (never by sign-up).
-  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'auth0_sub')) {
-    db.exec('ALTER TABLE users ADD COLUMN auth0_sub TEXT');
+  // Idempotent upgrade: Clerk user id linked to an account by a server command
+  // (never by sign-up). Unique when set; NULL for every other account.
+  if (!columns(db, 'users').includes('clerk_user_id')) {
+    db.exec('ALTER TABLE users ADD COLUMN clerk_user_id TEXT');
   }
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_auth0_sub ON users (auth0_sub) WHERE auth0_sub IS NOT NULL');
-  // Idempotent upgrade: how a session started. Rows that exist at upgrade become
-  // 'password' (the default), so an old admin session loses admin rights.
-  if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'method')) {
-    db.exec("ALTER TABLE sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'auth0'))");
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_clerk_user_id ON users (clerk_user_id) WHERE clerk_user_id IS NOT NULL');
+  // Idempotent upgrade away from Auth0. The trigger and the index read
+  // users.auth0_sub, so DROP COLUMN fails until both are gone.
+  db.exec('DROP TRIGGER IF EXISTS users_auth0_sub_unbinds_sessions');
+  db.exec('DROP INDEX IF EXISTS users_auth0_sub');
+  if (columns(db, 'users').includes('auth0_sub')) db.exec('ALTER TABLE users DROP COLUMN auth0_sub');
+  db.exec('DROP INDEX IF EXISTS auth0_login_transactions_expires_at');
+  db.exec('DROP TABLE IF EXISTS auth0_login_transactions');
+  // Idempotent upgrade: sessions.method is CHECK-limited to 'password' and
+  // 'clerk', and a 'clerk' session is bound to one Clerk user id. SQLite cannot
+  // change a CHECK in place, so an older sessions table (no method, or the
+  // Auth0 method and binding) is rebuilt. Every row keeps its token hash,
+  // account, created_at and expires_at; each becomes a 'password' session with
+  // no binding, so former Auth0 sessions stay signed in as voters only.
+  if (columns(db, 'sessions').join() !== SESSION_COLUMNS.join()) {
+    db.exec(`CREATE TABLE sessions_new (${SESSIONS_TABLE})`);
+    // Rows of a deleted account cannot exist while foreign keys are on (they
+    // always are here); the filter only keeps a stray one from failing startup.
+    db.exec(`
+      INSERT INTO sessions_new (token_hash, user_id, created_at, expires_at)
+      SELECT token_hash, user_id, created_at, expires_at FROM sessions
+      WHERE user_id IN (SELECT id FROM users)
+    `);
+    // Nothing references sessions, so dropping it deletes no other rows, and the
+    // rename keeps sessions_new's own foreign key to users (ON DELETE CASCADE).
+    db.exec('DROP TABLE sessions');
+    db.exec('ALTER TABLE sessions_new RENAME TO sessions');
+    db.exec('CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at)');
   }
-  // Idempotent upgrade: the Auth0 user id an 'auth0' session signed in as.
-  // Admin rights need it to equal the account's current users.auth0_sub. NULL
-  // for password sessions, old rows and unbound (revoked) Auth0 sessions.
-  if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'auth0_sub')) {
-    db.exec('ALTER TABLE sessions ADD COLUMN auth0_sub TEXT');
-  }
-  // Any change to an account's Auth0 link (relink, clear, transfer away, by
-  // set-admin or by hand) unbinds that account's Auth0 sessions of any other
+  // Any change to an account's Clerk link (relink, clear, transfer away, by
+  // set-admin or by hand) unbinds that account's Clerk sessions of any other
   // identity for good: they stay signed in as voters but never give admin
   // rights again, even if that old link is restored later.
   db.exec(`
-    CREATE TRIGGER IF NOT EXISTS users_auth0_sub_unbinds_sessions
-    AFTER UPDATE OF auth0_sub ON users
-    WHEN OLD.auth0_sub IS NOT NEW.auth0_sub
+    CREATE TRIGGER IF NOT EXISTS users_clerk_user_id_unbinds_sessions
+    AFTER UPDATE OF clerk_user_id ON users
+    WHEN OLD.clerk_user_id IS NOT NEW.clerk_user_id
     BEGIN
-      UPDATE sessions SET auth0_sub = NULL
-      WHERE user_id = NEW.id AND auth0_sub IS NOT NULL AND auth0_sub IS NOT NEW.auth0_sub;
+      UPDATE sessions SET clerk_user_id = NULL
+      WHERE user_id = NEW.id AND clerk_user_id IS NOT NULL AND clerk_user_id IS NOT NEW.clerk_user_id;
     END;
   `);
-  // Short-lived Auth0 login transactions. The key is the SHA-256 hash of a random
-  // value (never the raw value, like sessions.token_hash).
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS auth0_login_transactions (
-      key_hash TEXT PRIMARY KEY,
-      code_verifier TEXT NOT NULL,
-      nonce TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS auth0_login_transactions_expires_at ON auth0_login_transactions (expires_at);
-  `);
   // Idempotent upgrade: status, public note and done date on ideas.
-  const ideaCols = db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.name);
+  const ideaCols = columns(db, 'ideas');
   if (!ideaCols.includes('status')) {
     db.exec(`ALTER TABLE ideas ADD COLUMN status TEXT NOT NULL DEFAULT 'under_review'
       CHECK (status IN ('under_review', 'planned', 'in_progress', 'done'))`);
@@ -131,14 +142,38 @@ export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABAS
     CREATE INDEX IF NOT EXISTS idea_history_newest_first ON idea_history (created_at DESC, id DESC);
   `);
   // Kept idea of a merge row (kind 'merge'); NULL on status rows.
-  if (!db.prepare('PRAGMA table_info(idea_history)').all().some((c) => c.name === 'into_idea_id')) {
+  if (!columns(db, 'idea_history').includes('into_idea_id')) {
     db.exec('ALTER TABLE idea_history ADD COLUMN into_idea_id INTEGER REFERENCES ideas (id)');
   }
   // Admin account that saved a status change; NULL on older rows and on merge rows.
-  if (!db.prepare('PRAGMA table_info(idea_history)').all().some((c) => c.name === 'changed_by_user_id')) {
+  if (!columns(db, 'idea_history').includes('changed_by_user_id')) {
     db.exec('ALTER TABLE idea_history ADD COLUMN changed_by_user_id INTEGER REFERENCES users (id)');
   }
   // At most one admin, enforced by the database itself.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin = 1');
+}
+
+export function openDatabase(file = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH) {
+  if (file !== ':memory:') mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA foreign_keys = ON');
+  // Must be registered on every connection before users is written to.
+  db.function('email_fold', { deterministic: true }, foldEmail);
+  // The whole schema setup and upgrade runs in one transaction that takes the
+  // write lock before reading the schema (set-admin can open the same file
+  // while the server runs). A failure rolls back to the old schema and rows.
+  // A writer on another connection is waited for (up to 5 s) instead of failing
+  // at once; the wait is turned back off afterwards, as before.
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('BEGIN IMMEDIATE');
+    migrate(db);
+    db.exec('COMMIT');
+    db.exec('PRAGMA busy_timeout = 0');
+  } catch (err) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+    throw err;
+  }
   return db;
 }
