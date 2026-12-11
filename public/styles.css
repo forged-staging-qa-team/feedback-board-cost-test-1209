@@ -99,6 +99,11 @@ button:disabled {
 #ideas-error { margin: 0 0 var(--space-3); font-size: 1rem; }
 .ideas .posted { display: block; margin-top: var(--space-2); font-size: 0.875rem; color: var(--muted); }
 
+.weather { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: calc(-1 * var(--space-2)) 0 var(--space-3); color: var(--muted); font-size: 0.9375rem; }
+.weather[hidden] { display: none; }
+.weather-icon { flex: none; width: 1.25em; height: 1.25em; }
+.weather-text { min-width: 0; overflow-wrap: anywhere; }
+
 .account-bar { margin-bottom: var(--space-3); padding: var(--space-3); background: var(--surface); border-radius: var(--radius); }
 .account-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .account-row[hidden], .account-form[hidden] { display: none; }
