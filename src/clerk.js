@@ -95,6 +95,18 @@ function parseOrigin(value) {
 
 // A Clerk session token is a compact JWS: three base64url parts.
 const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+// The header category Clerk puts on session tokens. @clerk/backend's verifyToken
+// also accepts JWT template tokens; only a session token signs an admin in.
+export const SESSION_TOKEN_CATEGORY = 'cl_B7d4PD111AAA';
+
+function isSessionTokenHeader(token) {
+  try {
+    const header = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
+    return Boolean(header) && header.cat === SESSION_TOKEN_CATEGORY;
+  } catch {
+    return false;
+  }
+}
 
 // `settings` is what readClerkSettings returned (null when off). The two
 // network-facing calls default to @clerk/backend and are replaceable in tests:
@@ -108,7 +120,12 @@ export function createClerk({ settings = null, verifyToken, getSession, timeoutM
   const doGetSession =
     getSession ??
     ((sessionId) => {
-      client ??= createClerkClient({ secretKey: config.secretKey, publishableKey: config.publishableKey });
+      // Telemetry off: the only calls made to Clerk are the ones this module makes.
+      client ??= createClerkClient({
+        secretKey: config.secretKey,
+        publishableKey: config.publishableKey,
+        telemetry: { disabled: true },
+      });
       return client.sessions.getSession(sessionId);
     });
 
@@ -140,6 +157,7 @@ export function createClerk({ settings = null, verifyToken, getSession, timeoutM
     try {
       if (!config) throw new Error('not configured');
       if (typeof token !== 'string' || token.length > 16_384 || !JWT_SHAPE.test(token)) throw new Error('token');
+      if (!isSessionTokenHeader(token)) throw new Error('not a session token');
       const authorizedParty = parseOrigin(origin);
       if (!authorizedParty) throw new Error('origin');
 
