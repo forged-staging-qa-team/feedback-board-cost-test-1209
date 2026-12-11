@@ -2,6 +2,7 @@ import { TITLE_MAX, DESCRIPTION_MAX, countChars, tooLongMessage, validateIdea } 
 import { validateAccount } from './account-validate.js';
 import { postedLabel, countLabel, votesLabel } from './format.js';
 import { STATUSES, statusLabel } from './status.js';
+import { initWeather } from './weather.js';
 
 const FIELDS = [
   { name: 'title', max: TITLE_MAX },
@@ -990,9 +991,15 @@ export function initAccountBar(doc, fetchImpl) {
   return controller;
 }
 
+// Page start. The weather line loads on its own: it is not awaited, and
+// initWeather never throws, so the form, list and account bar never wait on it.
+export function startPage(doc, fetchImpl) {
+  initIdeaForm(doc, fetchImpl);
+  initIdeaList(doc, fetchImpl);
+  if (doc.getElementById('account-bar')) initAccountBar(doc, fetchImpl);
+  initWeather(doc, fetchImpl);
+}
+
 if (typeof document !== 'undefined' && document.getElementById('idea-form')) {
-  const fetchImpl = (...args) => fetch(...args);
-  initIdeaForm(document, fetchImpl);
-  initIdeaList(document, fetchImpl);
-  if (document.getElementById('account-bar')) initAccountBar(document, fetchImpl);
+  startPage(document, (...args) => fetch(...args));
 }
