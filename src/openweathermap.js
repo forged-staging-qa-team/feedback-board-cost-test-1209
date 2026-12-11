@@ -26,16 +26,36 @@ const ICON_PATTERN = /^\d{2}[dn]$/;
 
 const fail = (kind, extra = {}) => ({ ok: false, kind, ...extra });
 
-// A trimmed, non-empty string cut to at most max characters (by code point), or undefined.
-function cleanText(value, max) {
+// A trimmed, non-empty string cut to at most max characters (by code point), or
+// undefined. The cap is applied last, after any other change to the text, so
+// it holds for exactly what is returned.
+function cleanText(value, max, transform = (text) => text) {
   if (typeof value !== 'string') return undefined;
-  const text = Array.from(value.trim()).slice(0, max).join('').trim();
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  const text = Array.from(transform(trimmed)).slice(0, max).join('').trim();
   return text === '' ? undefined : text;
 }
 
+// Uppercasing can lengthen a letter (ß becomes SS), so cap after this, not before.
 function capitalizeFirst(text) {
   const [first, ...rest] = Array.from(text);
   return first.toUpperCase() + rest.join('');
+}
+
+// Lets go of an answer that will not be read, so a server that keeps its body
+// open cannot hold the connection: cancels the body stream and aborts the
+// request. Never throws.
+function release(response, controller) {
+  try {
+    const canceled = response && response.body && typeof response.body.cancel === 'function'
+      ? response.body.cancel()
+      : undefined;
+    if (canceled && typeof canceled.catch === 'function') canceled.catch(() => {});
+  } catch {
+    // ignore: aborting below still closes the request
+  }
+  controller.abort();
 }
 
 // Turns a parsed answer into a reading, or undefined when anything is off.
@@ -46,14 +66,14 @@ function toReading(data) {
   const weather = Array.isArray(data.weather) ? data.weather[0] : undefined;
   if (!city || typeof temp !== 'number' || !Number.isFinite(temp)) return undefined;
   if (weather === null || typeof weather !== 'object') return undefined;
-  const description = cleanText(weather.description, MAX_DESCRIPTION_LENGTH);
+  const description = cleanText(weather.description, MAX_DESCRIPTION_LENGTH, capitalizeFirst);
   const icon = weather.icon;
   if (!description || typeof icon !== 'string' || !ICON_PATTERN.test(icon)) return undefined;
   const rounded = Math.round(temp);
   return {
     city,
     temperature: rounded === 0 ? 0 : rounded, // never -0
-    description: capitalizeFirst(description),
+    description,
     icon,
   };
 }
@@ -101,12 +121,21 @@ export function createWeatherClient({
       }
 
       const status = response.status;
-      if (!(status >= 200 && status < 300)) return fail(FAILURE_KINDS.http, { status });
+      // An answer that arrives after the timeout won the race is never read.
+      if (timedOut) {
+        release(response, controller);
+        return fail(FAILURE_KINDS.timeout);
+      }
+      if (!(status >= 200 && status < 300)) {
+        release(response, controller);
+        return fail(FAILURE_KINDS.http, { status });
+      }
 
       let text;
       try {
         text = await response.text();
       } catch {
+        controller.abort();
         return fail(timedOut ? FAILURE_KINDS.timeout : FAILURE_KINDS.network, { status });
       }
 
