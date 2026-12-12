@@ -211,6 +211,50 @@ describe('createClaudeClient time limit', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('releases a stalled body on timeout: cancels it and aborts the request', async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn(() => Promise.resolve());
+    let signal;
+    const fetch = vi.fn((_url, init) => {
+      signal = init.signal;
+      return Promise.resolve({ status: 200, body: { cancel }, text: () => new Promise(() => {}) });
+    });
+    const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+    await vi.advanceTimersByTimeAsync(19);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a stalled body on timeout even when canceling it throws or rejects', async () => {
+    vi.useFakeTimers();
+    for (const cancel of [() => { throw new Error(KEY); }, () => Promise.reject(new Error(KEY))]) {
+      let signal;
+      const fetch = vi.fn((_url, init) => {
+        signal = init.signal;
+        return Promise.resolve({ status: 200, body: { cancel }, text: () => new Promise(() => {}) });
+      });
+      const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+      expect(signal.aborted).toBe(true);
+    }
+  });
+
+  it('only aborts on timeout while the headers have not arrived (nothing to cancel yet)', async () => {
+    vi.useFakeTimers();
+    let signal;
+    const fetch = vi.fn((_url, init) => { signal = init.signal; return new Promise(() => {}); });
+    const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    expect(signal.aborted).toBe(true);
+  });
+
   it('times out when the body read rejects because the signal aborted', async () => {
     const fetch = vi.fn((_url, { signal }) =>
       Promise.resolve({
