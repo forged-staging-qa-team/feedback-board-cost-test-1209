@@ -6,6 +6,8 @@ import { createPostmarkMailer } from './postmark.js';
 import { readWeatherSettings } from './weather-settings.js';
 import { createWeatherClient } from './openweathermap.js';
 import { createWeatherCache } from './weather-cache.js';
+import { readAnthropicSettings } from './anthropic-settings.js';
+import { createClaudeClient } from './anthropic.js';
 
 // A local .env file (see .env.example) fills in settings the environment lacks.
 loadLocalEnv();
@@ -22,4 +24,7 @@ const newIdeaEmail = email.on
 const wx = readWeatherSettings();
 if (wx.warning) console.warn(wx.warning);
 const weather = wx.on ? createWeatherCache({ client: createWeatherClient(wx.settings) }) : undefined;
-createApp({ db: openDatabase(), newIdeaEmail, weather }).listen(port, () => console.log(`Listening on ${port}`));
+const ai = readAnthropicSettings();
+if (ai.warning) console.warn(ai.warning);
+const ideaSummary = ai.on ? { client: createClaudeClient({ apiKey: ai.settings.apiKey }) } : undefined;
+createApp({ db: openDatabase(), newIdeaEmail, weather, ideaSummary }).listen(port, () => console.log(`Listening on ${port}`));

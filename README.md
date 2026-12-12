@@ -21,6 +21,7 @@ Settings are environment variables. On a host, set them in its settings. Locally
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
 - `OPENWEATHERMAP_API_KEY`: OpenWeatherMap API key (secret). Needed for weather.
 - `WEATHER_LAT` and `WEATHER_LON`: latitude (-90 to 90) and longitude (-180 to 180) of the one place, as plain decimals.
+- `ANTHROPIC_API_KEY`: Anthropic API key (secret). Needed for AI summaries.
 - `POSTMARK_SERVER_TOKEN`: Postmark Server API token (secret). Needed for new-idea emails.
 - `POSTMARK_FROM_EMAIL`: the verified sender address new-idea emails come from.
 - `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`, with no `?` query or `#` fragment (a trailing slash is fine). Used only to build the Admin link in emails, never taken from request headers.
@@ -97,3 +98,12 @@ Steps for a person:
 3. Allow outbound HTTPS to `api.openweathermap.org`.
 4. Set the three settings and restart the app.
 5. Check the live result once the later weather features are in.
+
+## AI summaries
+Each new idea gets a two-sentence summary from Claude (model `claude-haiku-4-5-20251001`) after it is posted. Only the title and description are sent. Summaries are off silently without `ANTHROPIC_API_KEY`, and off with a warning naming the setting when it looks invalid (the value is never printed). At most 3 requests run at once, each times out after 10 seconds, and there are no retries. Summaries not finished at restart are lost, and ideas posted before have none. Summaries are saved as written, with no Admin control.
+
+Manual steps (the build cannot reach Anthropic):
+1. Create a key at https://console.anthropic.com/settings/keys.
+2. Allow outbound HTTPS to `api.anthropic.com` from the host.
+3. Set `ANTHROPIC_API_KEY` and restart the app.
+4. Post a test idea, then reload and check that its summary appears in `GET /api/ideas`.

@@ -14,7 +14,7 @@ const cols = (db) => db.prepare('PRAGMA table_info(ideas)').all().map((c) => c.n
 
 describe('db', () => {
   it('creates ideas table with anonymous columns', () => {
-    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'done_at', 'merged_into']);
+    expect(cols(openDatabase(':memory:'))).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'done_at', 'merged_into', 'summary']);
   });
   it('uses DATABASE_PATH, creating parent folder', () => {
     const f = path.join(mkdtempSync(path.join(tmpdir(), 'fb-')), 'sub', 'x.db');
@@ -44,7 +44,7 @@ describe('users and sessions', () => {
     old.close();
     openDatabase(f).close();
     const db = openDatabase(f);
-    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
+    expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null, summary: null }]);
     const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(['users', 'sessions']));
     expect(db.prepare('PRAGMA index_info(sessions_expires_at)').all().map((c) => c.name)).toEqual(['expires_at']);
@@ -266,7 +266,7 @@ describe('admin flag', () => {
     ]);
     first.close();
     const db = openDatabase(f);
-    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null }]);
+    expect(rows(db, 'ideas')).toEqual([{ id: 1, title: 't', description: 'd', created_at: '2024-01-01', status: 'under_review', note: '', done_at: null, merged_into: null, summary: null }]);
     expect(rows(db, 'sessions')).toEqual([{ token_hash: 'tok', user_id: 1, created_at: '2024-01-04', expires_at: '2024-02-04', method: 'password', clerk_user_id: null }]);
     expect(rows(db, 'votes')).toEqual([
       { user_id: 1, idea_id: 1, created_at: '2024-01-05' },
@@ -555,7 +555,7 @@ describe('admin flag', () => {
     openDatabase(f).close();
     const db = openDatabase(f);
     expect(db.prepare('SELECT * FROM ideas').all().map((r) => ({ ...r }))).toEqual([
-      { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null, merged_into: null },
+      { id: 1, title: 'a', description: 'b', created_at: '2024-01-01T00:00:00.000Z', status: 'under_review', note: '', done_at: null, merged_into: null, summary: null },
     ]);
     db.prepare("INSERT INTO ideas (title, description, created_at) VALUES ('c','d','x')").run();
     expect(db.prepare('SELECT status, note, done_at, merged_into FROM ideas WHERE id = 2').get()).toEqual({ status: 'under_review', note: '', done_at: null, merged_into: null });
@@ -596,9 +596,9 @@ describe('admin flag', () => {
     `);
     old.close();
     const ideas = [
-      { id: 1, title: 'Dark mode', description: 'Please', created_at: '2024-01-01', status: 'done', note: 'Shipped in 2.0', done_at: '2024-03-05T10:00:00.000Z', merged_into: null },
-      { id: 2, title: 'Export', description: 'CSV too', created_at: '2024-01-02', status: 'planned', note: '', done_at: null, merged_into: null },
-      { id: 3, title: 'Same as dark mode', description: 'dup', created_at: '2024-01-03', status: 'under_review', note: '', done_at: null, merged_into: null },
+      { id: 1, title: 'Dark mode', description: 'Please', created_at: '2024-01-01', status: 'done', note: 'Shipped in 2.0', done_at: '2024-03-05T10:00:00.000Z', merged_into: null, summary: null },
+      { id: 2, title: 'Export', description: 'CSV too', created_at: '2024-01-02', status: 'planned', note: '', done_at: null, merged_into: null, summary: null },
+      { id: 3, title: 'Same as dark mode', description: 'dup', created_at: '2024-01-03', status: 'under_review', note: '', done_at: null, merged_into: null, summary: null },
     ];
     const history = [
       { id: 1, idea_id: 1, kind: 'status', from_status: 'under_review', to_status: 'planned', from_note: '', to_note: 'Soon', created_at: '2024-02-01T00:00:00.000Z', into_idea_id: null, changed_by_user_id: null },
