@@ -24,6 +24,7 @@ import { addressKey, createAttemptLimiter } from './attempt-limit.js';
 import { renderPrivacyPage } from './privacy.js';
 import { renderChangelogPage } from './changelog.js';
 import { FAILURE_KINDS } from './postmark.js';
+import { FAILURE_KINDS as ANTHROPIC_FAILURE_KINDS } from './anthropic.js';
 import { renderAdminPage, renderAdminDenied, renderAuthPage } from './admin.js';
 
 const BODY_LIMIT = 10 * 1024;
@@ -125,12 +126,17 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // `newIdeaEmail` is { mailer, baseUrl, log }: after each saved idea, mailer.send
 // ({ to, subject, textBody }) emails the current admin a link to it. Without it
 // (the default) nothing is sent. `log` defaults to console.error.
+// `ideaSummary` is { client, log }: after each saved idea, client.summarize
+// ({ title, description }) (src/anthropic.js) asks Claude for a summary that is
+// saved on the idea. At most 3 requests run at once per app; a new idea that
+// finds 3 running gets no summary (never queued). Nothing is retried. Without
+// it (the default) nothing is asked or logged. `log` defaults to console.error.
 // `weather` is the cache of src/weather-cache.js (get() resolves to a reading
 // or null). Without it (the default) GET /api/weather answers 204.
 // `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
 // given; tests pass one with a local key and a fake token endpoint), and
 // `clock` gives the current Date for Auth0 login attempts (their 10 minutes).
-export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weather, auth0 = createAuth0(), clock = () => new Date() } = {}) {
+export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, ideaSummary, weather, auth0 = createAuth0(), clock = () => new Date() } = {}) {
   const app = express();
   app.locals.db = db;
   // Idle addresses are forgotten 15 minutes after their last attempt by an
@@ -174,6 +180,52 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
       );
     } catch {
       report('kind threw');
+    }
+  };
+
+  // Asks Claude for a summary of a saved idea and stores it. Runs after the
+  // reply is sent and never throws or rejects: every failure is logged as one
+  // line with only the idea id and a safe failure kind (never the key, the idea
+  // text or Claude's text). Nothing is queued or retried.
+  const MAX_SUMMARY_JOBS = 3;
+  let summaryJobs = 0;
+  const saveSummary = db?.prepare('UPDATE ideas SET summary = ? WHERE id = ? AND summary IS NULL');
+  const summarizeNewIdea = async ({ id, title, description }) => {
+    const { client, log = console.error } = ideaSummary ?? {};
+    if (!client) return;
+    const report = (fields) => {
+      try {
+        log(`Idea summary failed: idea ${id}, ${fields}`);
+      } catch {
+        // Logging trouble must not matter either.
+      }
+    };
+    if (summaryJobs >= MAX_SUMMARY_JOBS) return report('kind busy');
+    summaryJobs += 1;
+    let result;
+    let pending;
+    try {
+      pending = client.summarize({ title, description });
+    } catch {
+      summaryJobs -= 1;
+      return report('kind threw');
+    }
+    try {
+      result = await pending;
+    } catch {
+      return report('kind rejected');
+    } finally {
+      summaryJobs -= 1;
+    }
+    if (result?.ok === true && typeof result.summary === 'string' && result.summary !== '') {
+      try {
+        saveSummary.run(result.summary, id);
+      } catch {
+        report('kind database');
+      }
+    } else {
+      const kind = Object.values(ANTHROPIC_FAILURE_KINDS).includes(result?.kind) ? result.kind : 'unknown';
+      report(Number.isInteger(result?.status) ? `kind ${kind}, status ${result.status}` : `kind ${kind}`);
     }
   };
 
@@ -244,6 +296,8 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
     const id = Number(lastInsertRowid);
     res.status(201).json({ id, title, description, created_at, status: 'under_review', note: '', summary: null, votes: 0, voted: false });
+    // summarizeNewIdea is async, so it never throws here; the email always runs.
+    summarizeNewIdea({ id, title, description }).catch(() => {});
     notifyNewIdea({ id, title });
   });
 
