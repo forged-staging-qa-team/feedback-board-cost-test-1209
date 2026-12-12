@@ -97,3 +97,6 @@ Steps for a person:
 3. Allow outbound HTTPS to `api.openweathermap.org`.
 4. Set the three settings and restart the app.
 5. Check the live result once the later weather features are in.
+6. Open `/privacy`, check the OpenWeatherMap wording, and update `lastUpdated` in `src/site-settings.js`.
+
+When weather is on, the privacy page adds one sentence about the OpenWeatherMap lookup. A person should check that wording and update `lastUpdated` in `src/site-settings.js` before launch.

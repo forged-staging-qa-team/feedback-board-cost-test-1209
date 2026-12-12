@@ -126,7 +126,8 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // ({ to, subject, textBody }) emails the current admin a link to it. Without it
 // (the default) nothing is sent. `log` defaults to console.error.
 // `weather` is the cache of src/weather-cache.js (get() resolves to a reading
-// or null). Without it (the default) GET /api/weather answers 204.
+// or null). Without it (the default) GET /api/weather answers 204. With it, the
+// privacy page also gets its OpenWeatherMap sentence.
 // `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
 // given; tests pass one with a local key and a fake token endpoint), and
 // `clock` gives the current Date for Auth0 login attempts (their 10 minutes).
@@ -475,7 +476,7 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
 
   // Registered before the static files.
   app.get('/privacy', (req, res) => {
-    res.type('html').send(renderPrivacyPage(siteSettings));
+    res.type('html').send(renderPrivacyPage(siteSettings, { weather: Boolean(weather) }));
   });
 
   // Public changelog: Done ideas by UTC month. Reads only id, title, note and

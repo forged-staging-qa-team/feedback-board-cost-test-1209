@@ -33,7 +33,7 @@ export function lastUpdatedLabel(value) {
 // Full HTML of the privacy page. `settings` is { companyName, contactEmail,
 // lastUpdated }; every value is HTML-escaped. The text describes only what the
 // code does: keep it in step with src/auth.js, src/attempt-limit.js and src/db.js.
-export function renderPrivacyPage(settings = defaultSettings) {
+export function renderPrivacyPage(settings = defaultSettings, { weather = false } = {}) {
   const name = clean(settings?.companyName);
   const email = clean(settings?.contactEmail);
   const updated = lastUpdatedLabel(settings?.lastUpdated);
@@ -69,7 +69,8 @@ export function renderPrivacyPage(settings = defaultSettings) {
 
   sections.push(`
     <h2>Who else receives it</h2>
-    <p>The app sends none of this to outside services. It has no analytics, no outside sign-in and does not send email.</p>`);
+    <p>The app sends none of this to outside services. It has no analytics, no outside sign-in and does not send email.</p>${weather ? `
+    <p>To show today's weather on the Ideas page, the server looks up the weather for one fixed place, chosen by the site owner, at OpenWeatherMap. Nothing about you (no network address, account, email or idea) is sent to OpenWeatherMap.</p>` : ''}`);
 
   sections.push(`
     <h2>How long we keep it</h2>
