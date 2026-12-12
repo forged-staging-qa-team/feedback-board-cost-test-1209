@@ -13,7 +13,7 @@ beforeEach(() => {
 const rows = () => db.prepare('SELECT * FROM ideas ORDER BY id').all();
 const post = (body) => request(app).post('/api/ideas').send(body);
 // Columns POST /api/ideas does not name; the schema defaults fill them in.
-const NEW_IDEA_DEFAULTS = { status: 'under_review', note: '', done_at: null, merged_into: null };
+const NEW_IDEA_DEFAULTS = { status: 'under_review', note: '', done_at: null, merged_into: null, summary: null };
 
 describe('validateIdea', () => {
   it('exports the caps', () => {
@@ -39,7 +39,7 @@ describe('POST /api/ideas', () => {
     const res = await post({ title: '  Dark mode ', description: '  Please add it.  ', created_at: '2000-01-01T00:00:00.000Z' });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ title: 'Dark mode', description: 'Please add it.' });
-    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'note', 'status', 'title', 'voted', 'votes']);
+    expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'note', 'status', 'summary', 'title', 'voted', 'votes']);
     const t = Date.parse(res.body.created_at);
     expect(t).toBeGreaterThanOrEqual(before);
     expect(t).toBeLessThanOrEqual(Date.now());
@@ -92,7 +92,7 @@ describe('POST /api/ideas', () => {
     expect(res.status).toBe(201);
     expect(res.body.name).toBeUndefined();
     expect(res.body.id).not.toBe(99);
-    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'done_at', 'id', 'merged_into', 'note', 'status', 'title']);
+    expect(Object.keys(rows()[0]).sort()).toEqual(['created_at', 'description', 'done_at', 'id', 'merged_into', 'note', 'status', 'summary', 'title']);
     expect(rows()[0]).toMatchObject(NEW_IDEA_DEFAULTS);
     expect(JSON.stringify(rows())).not.toContain('Ann');
   });
@@ -287,7 +287,7 @@ describe('GET /api/ideas', () => {
     ins('tie2', '2024-02-01T00:00:00.000Z');
     const res = await request(app).get('/api/ideas?sort=new');
     expect(res.body.map((i) => i.title)).toEqual(['new', 'tie2', 'tie1', 'old']);
-    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'votes', 'voted']);
+    expect(Object.keys(res.body[0])).toEqual(['id', 'title', 'description', 'created_at', 'status', 'note', 'summary', 'votes', 'voted']);
   });
   it('defaults to most votes, ties newest then higher id', async () => {
     ins('old', '2024-01-01T00:00:00.000Z');

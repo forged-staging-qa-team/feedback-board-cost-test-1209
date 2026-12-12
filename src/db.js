@@ -142,6 +142,7 @@ function migrate(db) {
   if (!ideaCols.includes('note')) db.exec("ALTER TABLE ideas ADD COLUMN note TEXT NOT NULL DEFAULT ''");
   if (!ideaCols.includes('done_at')) db.exec('ALTER TABLE ideas ADD COLUMN done_at TEXT');
   if (!ideaCols.includes('merged_into')) db.exec('ALTER TABLE ideas ADD COLUMN merged_into INTEGER REFERENCES ideas (id)');
+  if (!ideaCols.includes('summary')) db.exec('ALTER TABLE ideas ADD COLUMN summary TEXT');
   // Admin-only history; status rows note the admin account (changed_by_user_id, added below).
   db.exec(`
     CREATE TABLE IF NOT EXISTS idea_history (
