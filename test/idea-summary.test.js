@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
@@ -20,10 +20,18 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+let unhandled;
+const onUnhandled = (error) => unhandled.push(error);
 beforeEach(() => {
   db = openDatabase(':memory:');
   calls = [];
   logs = [];
+  unhandled = [];
+  process.on('unhandledRejection', onUnhandled);
+});
+afterEach(() => {
+  process.off('unhandledRejection', onUnhandled);
+  vi.restoreAllMocks();
 });
 
 describe('idea summary job', () => {
@@ -141,12 +149,72 @@ describe('idea summary job', () => {
     await tick();
   });
 
+  // A logger that rejects (async function, returned rejected promise, or a
+  // thenable that fails) must not leave an unhandled rejection behind, and a
+  // logger that resolves or returns nothing still gets its line.
+  const loggers = {
+    'an async logger that throws': async () => { throw new Error('log down'); },
+    'a logger returning a rejected promise': () => Promise.reject(new Error('log down')),
+    'a logger returning a failing thenable': () => ({ then: (_ok, fail) => fail(new Error('log down')) }),
+    'a logger returning a thenable whose then throws': () => ({ then: () => { throw new Error('log down'); } }),
+    'a logger that throws synchronously': () => { throw new Error('log down'); },
+  };
+  for (const [name, log] of Object.entries(loggers)) {
+    it(`ignores ${name} for every failure kind`, async () => {
+      const seen = [];
+      const failing = [
+        () => Promise.resolve({ ok: false, kind: 'timeout' }),
+        () => Promise.reject(new Error('x')),
+        () => { throw new Error('y'); },
+      ];
+      let n = 0;
+      const app = makeApp(() => failing[n++](), { log: (line) => (seen.push(line), log(line)) });
+      for (let i = 0; i < failing.length; i++) {
+        const res = await post(app);
+        expect(res.status).toBe(201);
+        await tick();
+      }
+      expect(seen).toHaveLength(3);
+      expect(unhandled).toEqual([]);
+      // The slots are still free: a later idea is summarized and saved.
+      const ok = createApp({ db, ideaSummary: { client: { summarize: async () => ({ ok: true, summary: 'S' }) }, log } });
+      const res = await post(ok);
+      await tick();
+      expect(stored(res.body.id)).toBe('S');
+    });
+  }
+
+  it('still logs through a logger that resolves', async () => {
+    const app = makeApp(async () => ({ ok: false, kind: 'timeout' }), {
+      log: async (line) => { logs.push(line); },
+    });
+    const res = await post(app);
+    await tick();
+    expect(logs).toEqual([`Idea summary failed: idea ${res.body.id}, kind timeout`]);
+    expect(unhandled).toEqual([]);
+  });
+
   it('asks nothing and logs nothing without the option', async () => {
-    const res = await post(createApp({ db }));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const app = createApp({ db });
+    const res = await post(app);
     expect(res.status).toBe(201);
     await tick();
-    expect(logs).toEqual([]);
-    expect(calls).toEqual([]);
+    const list = await request(app).get('/api/ideas');
+    expect(list.body.find((i) => i.id === res.body.id).summary).toBeNull();
+    for (const spy of [errors, warns, logged]) {
+      expect(spy.mock.calls.flat().join('\n')).not.toMatch(/summary/i);
+    }
+  });
+
+  it('the default logger is console.error when the option gives none', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = createApp({ db, ideaSummary: { client: { summarize: async () => ({ ok: false, kind: 'empty' }) } } });
+    const res = await post(app);
+    await tick();
+    expect(errors.mock.calls).toEqual([[`Idea summary failed: idea ${res.body.id}, kind empty`]]);
   });
 
   it('asks nothing for a rejected post', async () => {
