@@ -21,6 +21,7 @@ Settings are environment variables. On a host, set them in its settings. Locally
 - Site settings file `src/site-settings.js`: `companyName` (owner or company name, shown in the privacy page's "Contact us" section), `contactEmail` (shown there as a mailto link and used for the "email us" wording; while it is empty, the Contact us section and that wording are left out) and `lastUpdated` (a `YYYY-MM-DD` date, shown month first, such as "Last updated Dec 9, 2026"). Both names start empty. Update `lastUpdated` whenever the page or what the app collects changes.
 - `OPENWEATHERMAP_API_KEY`: OpenWeatherMap API key (secret). Needed for weather.
 - `WEATHER_LAT` and `WEATHER_LON`: latitude (-90 to 90) and longitude (-180 to 180) of the one place, as plain decimals.
+- `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: the private S3 bucket's name, its region (such as `eu-west-1`) and an IAM user's access key (the key id and secret are secrets, server only). Needed for pictures.
 - `POSTMARK_SERVER_TOKEN`: Postmark Server API token (secret). Needed for new-idea emails.
 - `POSTMARK_FROM_EMAIL`: the verified sender address new-idea emails come from.
 - `PUBLIC_BASE_URL`: the site's public address, an absolute http or https URL such as `https://ideas.example.com`, with no `?` query or `#` fragment (a trailing slash is fine). Used only to build the Admin link in emails, never taken from request headers.
@@ -97,3 +98,17 @@ Steps for a person:
 3. Allow outbound HTTPS to `api.openweathermap.org`.
 4. Set the three settings and restart the app.
 5. Check the live result once the later weather features are in.
+
+## Pictures
+Pictures are on only when `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are all set and valid. With none set they are off silently; with some set or one invalid they are off and a warning names the missing or invalid settings (never their values). Validity is a local shape check only; nothing calls AWS.
+
+The bucket stays private and only the server holds the keys; visitors never contact AWS. The size limit (5 MB) is `MAX_PICTURE_BYTES` in `src/picture-settings.js`.
+
+Steps for a person (the build cannot reach AWS, so creating the bucket and IAM user and the live check are manual):
+1. Create a private S3 bucket with Block Public Access on (all four options).
+2. Create an IAM user limited to `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on that one bucket, and make an access key (https://console.aws.amazon.com/iam/).
+3. Set the four settings.
+4. Allow outbound HTTPS from the host to S3 in that region.
+5. Restart the app.
+6. Run a live upload and read check once the posting feature is in.
+7. Set a billing alert in AWS.

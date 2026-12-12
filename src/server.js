@@ -6,6 +6,8 @@ import { createPostmarkMailer } from './postmark.js';
 import { readWeatherSettings } from './weather-settings.js';
 import { createWeatherClient } from './openweathermap.js';
 import { createWeatherCache } from './weather-cache.js';
+import { readPictureSettings } from './picture-settings.js';
+import { createS3Store } from './s3-store.js';
 
 // A local .env file (see .env.example) fills in settings the environment lacks.
 loadLocalEnv();
@@ -22,4 +24,7 @@ const newIdeaEmail = email.on
 const wx = readWeatherSettings();
 if (wx.warning) console.warn(wx.warning);
 const weather = wx.on ? createWeatherCache({ client: createWeatherClient(wx.settings) }) : undefined;
-createApp({ db: openDatabase(), newIdeaEmail, weather }).listen(port, () => console.log(`Listening on ${port}`));
+const pics = readPictureSettings();
+if (pics.warning) console.warn(pics.warning);
+const pictureStore = pics.on ? createS3Store(pics.settings) : undefined;
+createApp({ db: openDatabase(), newIdeaEmail, weather, pictureStore }).listen(port, () => console.log(`Listening on ${port}`));
