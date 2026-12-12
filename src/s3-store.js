@@ -44,14 +44,18 @@ function safely(fn) {
 // read to the end. release() never throws, and it releases whatever holds the
 // body at that moment: a Node stream is destroyed, a Web ReadableStream's
 // reader is canceled and its lock released (canceling the locked stream itself
-// would fail), and a plain async iterator is closed with return(). Before
-// read() starts, release() lets go of the body itself.
+// would fail), and a plain async iterator is closed with return() after the
+// body behind it is released too: an async generator awaiting a stalled
+// operation only runs return() after that pending step, so the body's own
+// cancel() or destroy() is what ends the operation. Before read() starts,
+// release() lets go of the body itself.
 function startReading(body) {
-  let release = () => {
+  const releaseBody = () => {
     if (!body) return;
     if (typeof body.destroy === 'function') safely(() => body.destroy());
     else if (typeof body.cancel === 'function' && !body.locked) safely(() => body.cancel());
   };
+  let release = releaseBody;
   let finish = () => {};
 
   async function read(maxBytes) {
@@ -77,7 +81,10 @@ function startReading(body) {
       next = () => reader.read();
     } else if (typeof body[Symbol.asyncIterator] === 'function') {
       const iterator = body[Symbol.asyncIterator]();
-      release = () => safely(() => typeof iterator.return === 'function' && iterator.return());
+      release = () => {
+        releaseBody();
+        safely(() => typeof iterator.return === 'function' && iterator.return());
+      };
       next = () => iterator.next();
     } else if (typeof body.transformToByteArray === 'function') {
       const bytes = await body.transformToByteArray();
