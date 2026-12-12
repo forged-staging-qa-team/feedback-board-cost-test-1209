@@ -416,6 +416,89 @@ describe('get with a Web ReadableStream body', () => {
   });
 });
 
+// Finding 3: an async generator that awaits a stalled operation cannot be
+// closed with return(), which waits behind the pending next(). On timeout the
+// body that feeds it must be released too (cancel or destroy), whatever the
+// iterator offers.
+describe('get with an async-iterable body that has its own release', () => {
+  function stalledGenerator() {
+    const state = { closed: false };
+    let unblock;
+    const blocked = new Promise((resolve) => { unblock = resolve; });
+    async function* source() {
+      try {
+        await blocked;
+        yield new Uint8Array([1]);
+      } finally {
+        state.closed = true;
+      }
+    }
+    return { iterator: source(), unblock, state };
+  }
+
+  async function timeOut(body) {
+    vi.useFakeTimers();
+    const client = fakeClient(async () => ({ Body: body }));
+    const pending = storeWith(client).get({ key: KEY });
+    await vi.advanceTimersByTimeAsync(9999);
+    const early = await Promise.race([pending, Promise.resolve('pending')]);
+    expect(early).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  }
+
+  it('cancels the body of a stalled generator on timeout', async () => {
+    const { iterator, unblock, state } = stalledGenerator();
+    const cancel = vi.fn(() => unblock());
+    await timeOut({ [Symbol.asyncIterator]: () => iterator, cancel });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(state.closed).toBe(true);
+  });
+
+  it('destroys the body of a stalled generator on timeout', async () => {
+    const { iterator, unblock, state } = stalledGenerator();
+    const destroy = vi.fn(() => unblock());
+    await timeOut({ [Symbol.asyncIterator]: () => iterator, destroy });
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(state.closed).toBe(true);
+  });
+
+  it('cancels a cancellable body whose iterator has no return()', async () => {
+    const cancel = vi.fn();
+    await timeOut({
+      [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
+      cancel,
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a cancellable body read through transformToByteArray on timeout', async () => {
+    const cancel = vi.fn();
+    await timeOut({ transformToByteArray: () => new Promise(() => {}), cancel });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reads a complete generator body and does not cancel it', async () => {
+    async function* source() {
+      yield new Uint8Array([7, 8]);
+      yield new Uint8Array([9]);
+    }
+    const cancel = vi.fn();
+    const client = fakeClient(async () => ({
+      Body: { [Symbol.asyncIterator]: () => source(), cancel },
+      ContentType: 'image/gif',
+    }));
+    const result = await storeWith(client).get({ key: KEY });
+    expect(result.ok).toBe(true);
+    expect([...result.body]).toEqual([7, 8, 9]);
+    expect(result.contentType).toBe('image/gif');
+    expect(cancel).not.toHaveBeenCalled();
+  });
+});
+
 // Finding 2: every method resolves a safe failure, whatever it is given or
 // whatever the client throws.
 describe('never rejects', () => {
