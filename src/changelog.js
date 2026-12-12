@@ -62,7 +62,7 @@ export function renderChangelogPage(ideas = [], now = new Date()) {
   <main>
     <h1>Changelog</h1>${body}
   </main>
-  <footer class="site-footer"><a href="/">Ideas</a> <a href="/privacy">Privacy</a></footer>
+  <footer class="site-footer"><a href="/">Ideas</a> <a href="/privacy">Privacy</a><span class="site-footer-text">Feedback Board, built with Forged</span></footer>
 </body>
 </html>
 `;

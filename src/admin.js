@@ -15,7 +15,7 @@ export const page = (title, body, script = '') => `<!doctype html>
   <main>
     <h1>${title}</h1>${body}
   </main>
-  <footer class="site-footer"><a href="/privacy">Privacy</a></footer>${script}
+  <footer class="site-footer"><a href="/privacy">Privacy</a><span class="site-footer-text">Feedback Board, built with Forged</span></footer>${script}
 </body>
 </html>
 `;
