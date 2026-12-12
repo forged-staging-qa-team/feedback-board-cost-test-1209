@@ -3,10 +3,14 @@ export const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 
 // Local shape checks only; nothing here calls AWS.
 // Bucket: 3-63 chars, lowercase letters, digits, dots, hyphens; starts and ends
-// with a letter or digit; no "..", not shaped like an IPv4 address.
+// with a letter or digit; no "..", not shaped like an IPv4 address; none of the
+// prefixes or suffixes S3 reserves (xn--, sthree-, amzn-s3-demo-; -s3alias,
+// --ol-s3, .mrap, --x-s3, --table-s3).
+const RESERVED_PREFIX = /^(xn--|sthree-|amzn-s3-demo-)/;
+const RESERVED_SUFFIX = /(-s3alias|--ol-s3|\.mrap|--x-s3|--table-s3)$/;
 function validBucket(v) {
   return /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(v) && !v.includes('..') &&
-    !/^\d{1,3}(\.\d{1,3}){3}$/.test(v);
+    !/^\d{1,3}(\.\d{1,3}){3}$/.test(v) && !RESERVED_PREFIX.test(v) && !RESERVED_SUFFIX.test(v);
 }
 // Region: like eu-west-1, us-gov-east-1.
 const REGION = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/;
