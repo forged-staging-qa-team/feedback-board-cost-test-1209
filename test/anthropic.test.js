@@ -155,6 +155,22 @@ describe('createClaudeClient answers', () => {
       stop_reason: 'end_turn',
       content: [{ type: 'text', text: 'First sentence.' }, { type: 'text', text: 7 }],
     })],
+    ...[
+      ['whitespace-only', '   '],
+      ['a tab', '\t'],
+      ['a newline', '\n'],
+      ['padded text', ' text'],
+      ['text with a trailing space', 'text '],
+      ['a padded name with a space inside', 'tool use'],
+      ['zero-width space', '\u200b'],
+    ].map(([label, type]) => [`a valid text block followed by a block whose type is ${label}`, JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, { type, text: ' Second sentence.' }],
+    })]),
+    ['a block whose type is whitespace-only before a valid text block', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: '   ', text: 'First sentence.' }, { type: 'text', text: ' Second sentence.' }],
+    })],
   ])('fails with bad_json when the body is %s', async (_name, body) => {
     const result = await clientWith(() => reply(200, body)).summarize(IDEA);
     expect(result).toEqual({ ok: false, kind: 'bad_json', status: 200 });
@@ -166,6 +182,19 @@ describe('createClaudeClient answers', () => {
         { type: 'text', text: ' First sentence.' },
         { type: 'thinking', thinking: 'ignored' },
         { type: 'text', text: ' Second sentence. ' },
+      ],
+    });
+    const result = await clientWith(() => reply(200, body)).summarize(IDEA);
+    expect(result).toEqual({ ok: true, summary: 'First sentence. Second sentence.' });
+  });
+
+  it('skips other well-formed block types such as redacted_thinking and tool_use', async () => {
+    const body = goodBody('x', {
+      content: [
+        { type: 'redacted_thinking', data: 'x' },
+        { type: 'text', text: 'First sentence.' },
+        { type: 'server_tool_use', id: 'a' },
+        { type: 'text', text: ' Second sentence.' },
       ],
     });
     const result = await clientWith(() => reply(200, body)).summarize(IDEA);
@@ -222,6 +251,45 @@ describe('createClaudeClient failures', () => {
     const result = await clientWith(fetch).summarize(...args);
     expect(result).toEqual({ ok: false, kind: 'invalid_input' });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  const throwing = () => { throw new Error(`${KEY} private`); };
+  it.each([
+    ['a throwing title getter', () => ({ get title() { return throwing(); }, description: 'Night theme.' })],
+    ['a throwing description getter', () => ({ title: 'Dark mode please', get description() { return throwing(); } })],
+    ['a proxy whose get trap throws', () => new Proxy({}, { get: throwing })],
+    ['a proxy whose has and get traps throw', () => new Proxy({}, { get: throwing, has: throwing, ownKeys: throwing })],
+    ['a revoked proxy', () => { const p = Proxy.revocable({}, {}); p.revoke(); return p.proxy; }],
+  ])('never rejects and sends nothing when the idea has %s', async (_name, make) => {
+    const fetch = vi.fn(() => reply(200, goodBody()));
+    const result = await clientWith(fetch).summarize(make());
+    expect(result).toEqual({ ok: false, kind: 'invalid_input' });
+    expect(fetch).not.toHaveBeenCalled();
+    expectSafe(result, 'private');
+  });
+
+  it('summarizes an idea whose fields are plain getters that do not throw', async () => {
+    const fetch = vi.fn(() => reply(200, goodBody()));
+    const idea = { get title() { return 'Dark mode please'; }, get description() { return 'Night theme.'; } };
+    expect(await clientWith(fetch).summarize(idea)).toEqual({
+      ok: true, summary: 'It asks for a dark theme. It would help at night.',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a status getter that throws', () => ({ get status() { return throwing(); } })],
+    ['a body getter that throws', () => ({ status: 200, get body() { return throwing(); } })],
+    ['a text() that throws synchronously', () => ({ status: 200, text: throwing })],
+    ['no text() at all', () => ({ status: 200 })],
+    ['null', () => null],
+  ])('never rejects when the answer has %s', async (_name, make) => {
+    const fetch = vi.fn(() => Promise.resolve(make()));
+    const result = await clientWith(fetch).summarize(IDEA);
+    expect(result.ok).toBe(false);
+    expect(['network', 'http']).toContain(result.kind);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expectSafe(result, 'private');
   });
 
   it('still summarizes a valid idea passed as a plain object', async () => {
