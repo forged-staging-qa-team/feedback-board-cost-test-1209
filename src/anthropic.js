@@ -34,12 +34,16 @@ const fail = (kind, extra = {}) => ({ ok: false, kind, ...extra });
 
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 
-// Every content block must be an object with a non-empty string type, and
-// every text block must carry string text. One malformed block makes the
-// whole answer bad_json, so a partial summary is never returned as whole.
+// Every content block must be an object whose type is a block type name
+// (lowercase letters, digits and underscores, starting with a letter, such as
+// text or thinking), and every text block must carry string text. One
+// malformed block, including a blank or padded type such as "   " or " text",
+// makes the whole answer bad_json, so a partial summary is never returned as
+// whole. Well-formed blocks of other types are skipped.
+const BLOCK_TYPE = /^[a-z][a-z0-9_]*$/;
 const isValidBlock = (block) =>
   block !== null && typeof block === 'object' && !Array.isArray(block)
-  && typeof block.type === 'string' && block.type !== ''
+  && typeof block.type === 'string' && BLOCK_TYPE.test(block.type)
   && (block.type !== 'text' || typeof block.text === 'string');
 
 // Built only from the idea's title and description.
@@ -54,19 +58,38 @@ export function buildPrompt({ title, description }) {
   ].join('\n');
 }
 
-// Lets go of an answer that will not be read, so a server that keeps its body
-// open cannot hold the connection: cancels the body stream and aborts the
-// request. Never throws.
-function release(response, controller) {
+// Lets go of an answer that will not be read, or whose read is abandoned, so
+// a server that keeps its body open cannot hold the connection: cancels the
+// body stream and aborts the request. A body that is being read is locked to
+// its reader, so it is canceled through that reader (response.body.cancel()
+// would only reject). Never throws.
+function release(response, reader, controller) {
   try {
-    const canceled = response && response.body && typeof response.body.cancel === 'function'
-      ? response.body.cancel()
-      : undefined;
+    const target = reader || (response && response.body);
+    const canceled = target && typeof target.cancel === 'function' ? target.cancel() : undefined;
     if (canceled && typeof canceled.catch === 'function') canceled.catch(() => {});
   } catch {
     // ignore: aborting below still closes the request
   }
   controller.abort();
+}
+
+// Reads the whole answer body as text. A real body stream is read through a
+// reader handed to keep(), so the caller can cancel that same reader on
+// timeout. An answer without a readable stream (a fake) falls back to text().
+async function readBody(response, keep) {
+  const body = response.body;
+  if (!body || typeof body.getReader !== 'function') return response.text();
+  const reader = body.getReader();
+  keep(reader);
+  const decoder = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 export function createClaudeClient({
@@ -77,8 +100,17 @@ export function createClaudeClient({
   // Takes its argument whole, not destructured in the signature, so a null or
   // non-object argument resolves to a failure instead of rejecting.
   async function summarize(idea) {
-    const source = idea !== null && typeof idea === 'object' ? idea : {};
-    const { title, description } = source;
+    // Each field is read once, inside a try: a getter or proxy that throws
+    // gives invalid_input instead of a rejection, and nothing is sent.
+    let title;
+    let description;
+    try {
+      if (idea === null || typeof idea !== 'object') return fail(FAILURE_KINDS.invalidInput);
+      title = idea.title;
+      description = idea.description;
+    } catch {
+      return fail(FAILURE_KINDS.invalidInput);
+    }
     if (!isText(title) || !isText(description)) return fail(FAILURE_KINDS.invalidInput);
 
     const controller = new AbortController();
@@ -87,11 +119,13 @@ export function createClaudeClient({
     // The answer, once its headers arrive, so the timer can release a body
     // that is still being read as well as aborting the request.
     let response;
+    // The reader the body is read through, once reading starts.
+    let reader;
     let released = false;
     const releaseOnce = () => {
       if (released) return;
       released = true;
-      release(response, controller);
+      release(response, reader, controller);
     };
     // The timer also rejects, so a fetch that ignores the abort signal still times out.
     const timeout = new Promise((_, reject) => {
@@ -104,7 +138,7 @@ export function createClaudeClient({
     });
     timeout.catch(() => {});
 
-    const attempt = async () => {
+    const request = async () => {
       try {
         response = await fetch(ANTHROPIC_URL, {
           method: 'POST',
@@ -140,7 +174,7 @@ export function createClaudeClient({
 
       let text;
       try {
-        text = await response.text();
+        text = await readBody(response, (kept) => { reader = kept; });
       } catch {
         releaseOnce();
         return fail(timedOut ? FAILURE_KINDS.timeout : FAILURE_KINDS.network, { status });
@@ -167,6 +201,17 @@ export function createClaudeClient({
         return fail(FAILURE_KINDS.tooLong, { status });
       }
       return { ok: true, summary };
+    };
+
+    // Anything unexpected (a fake answer whose fields throw, say) still
+    // resolves to a safe failure, never a rejection.
+    const attempt = async () => {
+      try {
+        return await request();
+      } catch {
+        releaseOnce();
+        return fail(timedOut ? FAILURE_KINDS.timeout : FAILURE_KINDS.network);
+      }
     };
 
     try {
