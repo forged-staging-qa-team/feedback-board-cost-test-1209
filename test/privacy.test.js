@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { lastUpdatedLabel, mailtoHref } from '../src/privacy.js';
+import { lastUpdatedLabel, mailtoHref, renderPrivacyPage } from '../src/privacy.js';
 import realSettings from '../src/site-settings.js';
 
 const get = (siteSettings) => request(createApp({ db: openDatabase(':memory:'), siteSettings })).get('/privacy');
@@ -244,5 +244,24 @@ describe('lastUpdatedLabel', () => {
   });
   it('rejects invalid dates', () => {
     for (const v of ['', 'Dec 9', '2026-02-30', 5, null]) expect(lastUpdatedLabel(v)).toBe('');
+  });
+});
+
+describe('GET /privacy weather sentence', () => {
+  const page = (extra) => request(createApp({ db: openDatabase(':memory:'), siteSettings: withEmail, ...extra })).get('/privacy');
+  const section = (t) => t.split('<h2>Who else receives it</h2>')[1].split('<h2>')[0];
+
+  it('adds the OpenWeatherMap sentence inside Who else receives it when weather is on', async () => {
+    const res = await page({ weather: { get: async () => null } });
+    const s = section(res.text);
+    expect(s).toContain('The app sends none of this to outside services. It has no analytics, no outside sign-in and does not send email.');
+    expect(s).toMatch(/looks up the weather for one fixed place[^<]*at OpenWeatherMap/);
+    expect(s).toMatch(/Nothing about you \(no network address, account, email or idea\) is sent to OpenWeatherMap/);
+  });
+
+  it('is exactly the flagless page, with no weather mention, when weather is off', async () => {
+    const res = await page({});
+    expect(res.text).toBe(renderPrivacyPage(withEmail));
+    expect(res.text).not.toMatch(/OpenWeatherMap|weather/i);
   });
 });
