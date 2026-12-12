@@ -1,3 +1,4 @@
+import { MAX_PICTURE_BYTES } from './picture-settings.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -127,10 +128,12 @@ const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // (the default) nothing is sent. `log` defaults to console.error.
 // `weather` is the cache of src/weather-cache.js (get() resolves to a reading
 // or null). Without it (the default) GET /api/weather answers 204.
+// `pictureStore` is the store of src/s3-store.js (put, get, delete). Without it
+// (the default) pictures are off and GET /api/pictures says so.
 // `auth0` is the Auth0 client of src/auth0.js (built from process.env when not
 // given; tests pass one with a local key and a fake token endpoint), and
 // `clock` gives the current Date for Auth0 login attempts (their 10 minutes).
-export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weather, auth0 = createAuth0(), clock = () => new Date() } = {}) {
+export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weather, pictureStore, auth0 = createAuth0(), clock = () => new Date() } = {}) {
   const app = express();
   app.locals.db = db;
   // Idle addresses are forgotten 15 minutes after their last attempt by an
@@ -530,6 +533,12 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
     } catch {
       res.status(204).end();
     }
+  });
+
+  app.locals.pictureStore = pictureStore;
+  app.get('/api/pictures', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ enabled: Boolean(pictureStore), maxBytes: MAX_PICTURE_BYTES });
   });
 
   app.use(express.static(publicDir));
