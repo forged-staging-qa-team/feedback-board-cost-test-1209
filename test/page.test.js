@@ -34,7 +34,8 @@ describe('GET /', () => {
     const res = await request(createApp({ db: openDatabase(':memory:') })).get('/');
     expect(res.status).toBe(200);
     const d = new JSDOM(res.text).window.document;
-    expect(d.querySelector('h1').textContent).toBe('Ideas');
+    expect(d.querySelector('h1').textContent).toBe('Ideas board');
+    expect(d.title).toBe('Ideas');
     expect(d.querySelector('label[for=title]').textContent).toBe('Title');
     expect(d.querySelector('input#title')).not.toBeNull();
     expect(d.querySelector('label[for=description]').textContent).toBe('Description');
