@@ -420,6 +420,7 @@ describe('get with a Web ReadableStream body', () => {
 // whatever the client throws.
 describe('never rejects', () => {
   it.each(['put', 'get', 'delete'])('%s resolves a failure for a null argument without sending', async (method) => {
+    vi.useFakeTimers();
     const client = fakeClient(async () => ({}));
     const result = await storeWith(client)[method](null);
     expect(result).toEqual({ ok: false, kind: 'network' });
@@ -436,6 +437,7 @@ describe('never rejects', () => {
   });
 
   it.each(['put', 'get', 'delete'])('%s resolves network when the thrown error cannot be inspected', async (method) => {
+    vi.useFakeTimers();
     const client = fakeClient(() => {
       throw { get $metadata() { throw new Error(ERROR_MESSAGE); }, get name() { throw new Error(ERROR_MESSAGE); } };
     });
