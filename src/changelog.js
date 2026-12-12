@@ -60,7 +60,7 @@ export function renderChangelogPage(ideas = [], now = new Date()) {
 </head>
 <body>
   <main>
-    <h1>Changelog</h1>${body}
+    <h1>What&#39;s new</h1>${body}
   </main>
   <footer class="site-footer"><a href="/">Ideas</a> <a href="/privacy">Privacy</a></footer>
 </body>
