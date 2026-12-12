@@ -31,6 +31,7 @@ describe('GET /changelog', () => {
     expect(res.text).toContain('href="/styles.css"');
     expect(res.text).toContain('<a href="/privacy">Privacy</a>');
     expect(res.text).toContain('<a href="/">Ideas</a>');
+    expect(res.text).toContain('Feedback Board, built with Forged</span></footer>');
   });
 
   it('shows the empty message and no month headings without Done ideas', async () => {

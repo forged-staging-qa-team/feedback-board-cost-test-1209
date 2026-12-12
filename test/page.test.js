@@ -36,6 +36,8 @@ describe('GET /', () => {
     const d = new JSDOM(res.text).window.document;
     expect(d.querySelector('h1').textContent).toBe('Ideas board');
     expect(d.title).toBe('Ideas');
+    expect(d.querySelector('footer').textContent).toContain('Feedback Board, built with Forged');
+    expect(d.querySelector('footer span.site-footer-text a')).toBeNull();
     expect(d.querySelector('label[for=title]').textContent).toBe('Title');
     expect(d.querySelector('input#title')).not.toBeNull();
     expect(d.querySelector('label[for=description]').textContent).toBe('Description');

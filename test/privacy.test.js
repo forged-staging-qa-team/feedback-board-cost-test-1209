@@ -22,7 +22,7 @@ describe('GET /privacy', () => {
 
   it('has a footer link to /privacy', async () => {
     const res = await get(withEmail);
-    expect(res.text).toMatch(/<footer[^>]*>\s*<a href="\/privacy">Privacy<\/a>\s*<\/footer>/);
+    expect(res.text).toMatch(/<footer[^>]*>\s*<a href="\/privacy">Privacy<\/a>\s*<span[^>]*>Feedback Board, built with Forged<\/span>\s*<\/footer>/);
   });
 
   it('is served before the static files and is not an API route', async () => {

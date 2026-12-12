@@ -130,6 +130,7 @@ describe('GET /admin', () => {
     expect(res.text).toContain('<link rel="stylesheet" href="/styles.css">');
     expect(res.text).toContain('href="/">Back to Ideas</a>');
     expect(res.text).toContain('site-footer');
+    expect(res.text).toContain('Feedback Board, built with Forged</span></footer>');
   });
 
   it('gives a signed-out visitor 401 with no admin content', async () => {
@@ -152,6 +153,7 @@ describe('GET /admin', () => {
 
   it('is not served as a static file', async () => {
     const res = await request(app).get('/admin');
+    expect(res.text).toContain('Feedback Board, built with Forged</span></footer>');
     expect(res.status).toBe(401);
   });
 });
