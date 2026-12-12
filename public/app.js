@@ -10,7 +10,7 @@ const FIELDS = [
 ];
 const GENERIC_ERROR = "Couldn't post your idea. Please try again.";
 const LOAD_ERROR = "Couldn't load ideas. Refresh to try again.";
-const EMPTY_MESSAGE = 'No ideas yet. Be the first to post one.';
+const EMPTY_MESSAGE = 'No ideas yet. Add the first one.';
 const POSTED_MESSAGE = 'Idea posted.';
 const SIGN_IN_TO_VOTE = 'Sign in to vote.';
 const VOTE_ERROR = "Couldn't save your vote. Please try again.";

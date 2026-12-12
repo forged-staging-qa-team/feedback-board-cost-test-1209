@@ -368,7 +368,7 @@ describe('idea list', () => {
 
   it('shows the empty message and no count when there are no ideas', async () => {
     await setupList({ list: reply(200, []) });
-    expect($('ideas-empty').textContent).toBe('No ideas yet. Be the first to post one.');
+    expect($('ideas-empty').textContent).toBe('No ideas yet. Add the first one.');
     expect(visible('ideas-empty')).toBe(true);
     expect($('ideas-count').hidden).toBe(false);
     expect($('ideas-count').textContent).toBe('0 ideas');
@@ -1336,7 +1336,7 @@ describe('sort switch', () => {
     answer(lists[1], 200, []);
     await flush();
     expect(order()).toEqual([]);
-    expect($('ideas-empty').textContent).toBe('No ideas yet. Be the first to post one.');
+    expect($('ideas-empty').textContent).toBe('No ideas yet. Add the first one.');
     expect(visible('ideas-empty')).toBe(true);
     expect($('ideas-count').textContent).toBe('0 ideas');
   });
