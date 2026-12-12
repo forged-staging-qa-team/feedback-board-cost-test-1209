@@ -27,7 +27,7 @@ describe('GET /changelog', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/html/);
     expect(res.text).toContain('<title>Changelog</title>');
-    expect(res.text).toContain('<h1>Changelog</h1>');
+    expect(res.text).toContain('<h1>What&#39;s new</h1>');
     expect(res.text).toContain('href="/styles.css"');
     expect(res.text).toContain('<a href="/privacy">Privacy</a>');
     expect(res.text).toContain('<a href="/">Ideas</a>');
