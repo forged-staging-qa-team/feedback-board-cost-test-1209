@@ -313,6 +313,72 @@ describe('createClaudeClient time limit', () => {
     expect(signal.aborted).toBe(true);
   });
 
+  // Real Response objects: reading one locks its body, so the timer must cancel
+  // through the reader it reads with, not through response.body.cancel().
+  const stalledResponse = (firstChunk) => {
+    const seen = { canceled: 0, signal: undefined };
+    const body = new ReadableStream({
+      start(controller) {
+        if (firstChunk !== undefined) controller.enqueue(new TextEncoder().encode(firstChunk));
+      },
+      pull() { return new Promise(() => {}); },
+      cancel() { seen.canceled++; },
+    });
+    const response = new Response(body, { status: 200 });
+    // Ignores the abort signal, so only canceling the body can release it.
+    const fetch = vi.fn((_url, init) => { seen.signal = init.signal; return Promise.resolve(response); });
+    return { seen, fetch, response };
+  };
+
+  it.each([
+    ['a body that never sends anything', undefined],
+    ['a body that sends part of the answer and then stalls', '{"stop_reason":"end_turn","content":[{"type":"text",'],
+  ])('cancels a real stalled Response body on timeout: %s', async (_name, firstChunk) => {
+    vi.useFakeTimers();
+    const { seen, fetch } = stalledResponse(firstChunk);
+    const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+    await vi.advanceTimersByTimeAsync(19);
+    expect(seen.canceled).toBe(0);
+    expect(seen.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    expect(seen.canceled).toBe(1);
+    expect(seen.signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a real Response body that arrives after the timeout', async () => {
+    vi.useFakeTimers();
+    let canceled = 0;
+    const body = new ReadableStream({ pull() { return new Promise(() => {}); }, cancel() { canceled++; } });
+    const fetch = vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(new Response(body, { status: 200 })), 50)));
+    const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    expect(canceled).toBe(1);
+  });
+
+  it('reads a real Response body that finishes in time, split over several chunks', async () => {
+    vi.useFakeTimers();
+    const json = JSON.stringify(goodBody('Ça marche très bien. Deux phrases.'));
+    const bytes = new TextEncoder().encode(json);
+    let canceled = 0;
+    const body = new ReadableStream({
+      start(controller) {
+        // Split inside the two-byte ç so decoding across chunks is exercised.
+        const cut = json.indexOf('Ç') + 1;
+        controller.enqueue(bytes.slice(0, cut));
+        setTimeout(() => { controller.enqueue(bytes.slice(cut)); controller.close(); }, 10);
+      },
+      cancel() { canceled++; },
+    });
+    const fetch = vi.fn(() => Promise.resolve(new Response(body, { status: 200 })));
+    const pending = clientWith(fetch, { timeoutMs: 20 }).summarize(IDEA);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pending).toEqual({ ok: true, summary: 'Ça marche très bien. Deux phrases.' });
+    expect(canceled).toBe(0);
+  });
+
   it('times out when the body read rejects because the signal aborted', async () => {
     const fetch = vi.fn((_url, { signal }) =>
       Promise.resolve({
