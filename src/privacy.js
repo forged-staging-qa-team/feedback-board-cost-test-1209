@@ -108,7 +108,7 @@ export function renderPrivacyPage(settings = defaultSettings) {
   <main>
     <h1>Privacy</h1>${sections.join('')}
   </main>
-  <footer class="site-footer"><a href="/privacy">Privacy</a></footer>
+  <footer class="site-footer"><a href="/privacy">Privacy</a><span class="site-footer-text">Feedback Board, built with Forged</span></footer>
 </body>
 </html>
 `;
