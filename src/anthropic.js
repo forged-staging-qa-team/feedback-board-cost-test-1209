@@ -27,9 +27,20 @@ export const FAILURE_KINDS = Object.freeze({
   empty: 'empty', // no text left after trimming
   cutOff: 'cut_off', // stop_reason was not end_turn (for example max_tokens)
   tooLong: 'too_long', // more than MAX_SUMMARY_LENGTH characters
+  invalidInput: 'invalid_input', // title or description missing, blank or not text; nothing was sent
 });
 
 const fail = (kind, extra = {}) => ({ ok: false, kind, ...extra });
+
+const isText = (value) => typeof value === 'string' && value.trim() !== '';
+
+// Every content block must be an object with a non-empty string type, and
+// every text block must carry string text. One malformed block makes the
+// whole answer bad_json, so a partial summary is never returned as whole.
+const isValidBlock = (block) =>
+  block !== null && typeof block === 'object' && !Array.isArray(block)
+  && typeof block.type === 'string' && block.type !== ''
+  && (block.type !== 'text' || typeof block.text === 'string');
 
 // Built only from the idea's title and description.
 export function buildPrompt({ title, description }) {
@@ -63,22 +74,37 @@ export function createClaudeClient({
   fetch = globalThis.fetch,
   timeoutMs = 10000,
 } = {}) {
-  async function summarize({ title, description } = {}) {
+  // Takes its argument whole, not destructured in the signature, so a null or
+  // non-object argument resolves to a failure instead of rejecting.
+  async function summarize(idea) {
+    const source = idea !== null && typeof idea === 'object' ? idea : {};
+    const { title, description } = source;
+    if (!isText(title) || !isText(description)) return fail(FAILURE_KINDS.invalidInput);
+
     const controller = new AbortController();
     let timedOut = false;
     let timer;
+    // The answer, once its headers arrive, so the timer can release a body
+    // that is still being read as well as aborting the request.
+    let response;
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      release(response, controller);
+    };
     // The timer also rejects, so a fetch that ignores the abort signal still times out.
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        controller.abort();
+        if (response) releaseOnce();
+        else controller.abort();
         reject(new Error('timeout'));
       }, timeoutMs);
     });
     timeout.catch(() => {});
 
     const attempt = async () => {
-      let response;
       try {
         response = await fetch(ANTHROPIC_URL, {
           method: 'POST',
@@ -104,11 +130,11 @@ export function createClaudeClient({
       const status = response.status;
       // An answer that arrives after the timeout won the race is never read.
       if (timedOut) {
-        release(response, controller);
+        releaseOnce();
         return fail(FAILURE_KINDS.timeout);
       }
       if (!(status >= 200 && status < 300)) {
-        release(response, controller);
+        releaseOnce();
         return fail(FAILURE_KINDS.http, { status });
       }
 
@@ -116,7 +142,7 @@ export function createClaudeClient({
       try {
         text = await response.text();
       } catch {
-        controller.abort();
+        releaseOnce();
         return fail(timedOut ? FAILURE_KINDS.timeout : FAILURE_KINDS.network, { status });
       }
 
@@ -129,15 +155,12 @@ export function createClaudeClient({
 
       if (data === null || typeof data !== 'object' || Array.isArray(data)
         || !Array.isArray(data.content)
-        || data.content.some((block) => block === null || typeof block !== 'object')) {
+        || !data.content.every(isValidBlock)) {
         return fail(FAILURE_KINDS.badJson, { status });
       }
       if (data.stop_reason !== 'end_turn') return fail(FAILURE_KINDS.cutOff, { status });
 
       const blocks = data.content.filter((block) => block.type === 'text');
-      if (blocks.some((block) => typeof block.text !== 'string')) {
-        return fail(FAILURE_KINDS.badJson, { status });
-      }
       const summary = blocks.map((block) => block.text).join('').trim();
       if (summary === '') return fail(FAILURE_KINDS.empty, { status });
       if (Array.from(summary).length > MAX_SUMMARY_LENGTH) {

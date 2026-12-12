@@ -127,9 +127,49 @@ describe('createClaudeClient answers', () => {
     ['no content array', JSON.stringify({ stop_reason: 'end_turn' })],
     ['text block without text', JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text' }] })],
     ['null block', JSON.stringify({ stop_reason: 'end_turn', content: [null] })],
+    ['a valid text block plus a block without type', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, { text: ' Second sentence.' }],
+    })],
+    ['a block without type before a valid text block', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ text: 'First sentence.' }, { type: 'text', text: ' Second sentence.' }],
+    })],
+    ['a block whose type is not a string', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, { type: 5, text: ' Second sentence.' }],
+    })],
+    ['a block whose type is empty', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, { type: '', text: ' Second sentence.' }],
+    })],
+    ['a block that is an array', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, ['text', ' Second sentence.']],
+    })],
+    ['a block that is a string', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, ' Second sentence.'],
+    })],
+    ['a text block whose text is not a string', JSON.stringify({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'First sentence.' }, { type: 'text', text: 7 }],
+    })],
   ])('fails with bad_json when the body is %s', async (_name, body) => {
     const result = await clientWith(() => reply(200, body)).summarize(IDEA);
     expect(result).toEqual({ ok: false, kind: 'bad_json', status: 200 });
+  });
+
+  it('joins several well-formed text blocks and skips well-formed non-text blocks', async () => {
+    const body = goodBody('x', {
+      content: [
+        { type: 'text', text: ' First sentence.' },
+        { type: 'thinking', thinking: 'ignored' },
+        { type: 'text', text: ' Second sentence. ' },
+      ],
+    });
+    const result = await clientWith(() => reply(200, body)).summarize(IDEA);
+    expect(result).toEqual({ ok: true, summary: 'First sentence. Second sentence.' });
   });
 });
 
@@ -168,15 +208,33 @@ describe('createClaudeClient failures', () => {
     expectSafe(result);
   });
 
-  it('never rejects when called with nothing', async () => {
-    const result = await clientWith(() => reply(200, goodBody())).summarize();
-    expect(typeof result.ok).toBe('boolean');
+  it.each([
+    ['nothing', []],
+    ['null', [null]],
+    ['a string', ['Dark mode please']],
+    ['a number', [42]],
+    ['an empty object', [{}]],
+    ['a missing description', [{ title: 'Dark mode please' }]],
+    ['a blank title', [{ title: '  ', description: 'Night theme.' }]],
+    ['a non-string title', [{ title: { toString() { throw new Error(KEY); } }, description: 'Night theme.' }]],
+  ])('never rejects and sends nothing when called with %s', async (_name, args) => {
+    const fetch = vi.fn(() => reply(200, goodBody()));
+    const result = await clientWith(fetch).summarize(...args);
+    expect(result).toEqual({ ok: false, kind: 'invalid_input' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('still summarizes a valid idea passed as a plain object', async () => {
+    const fetch = vi.fn(() => reply(200, goodBody()));
+    const result = await clientWith(fetch).summarize({ title: 'Dark mode please', description: 'Night theme.' });
+    expect(result).toEqual({ ok: true, summary: 'It asks for a dark theme. It would help at night.' });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('exports frozen failure kinds', () => {
     expect(Object.isFrozen(FAILURE_KINDS)).toBe(true);
     expect(Object.values(FAILURE_KINDS).sort()).toEqual(
-      ['bad_json', 'cut_off', 'empty', 'http', 'network', 'timeout', 'too_long'],
+      ['bad_json', 'cut_off', 'empty', 'http', 'invalid_input', 'network', 'timeout', 'too_long'],
     );
   });
 });
