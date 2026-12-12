@@ -15,9 +15,9 @@ describe('GET /privacy', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/text\/html/);
     expect(res.text).toMatch(/<title>Privacy<\/title>/);
-    expect(res.text).toMatch(/<h1>Privacy<\/h1>/);
+    expect(res.text).toMatch(/<h1>Your privacy<\/h1>/);
     expect(res.text).toContain('<link rel="stylesheet" href="/styles.css">');
-    expect(res.text).toMatch(/<main>[\s\S]*<h1>Privacy<\/h1>/);
+    expect(res.text).toMatch(/<main>[\s\S]*<h1>Your privacy<\/h1>/);
   });
 
   it('has a footer link to /privacy', async () => {
