@@ -195,7 +195,9 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, ideaSu
     if (!client) return;
     const report = (fields) => {
       try {
-        log(`Idea summary failed: idea ${id}, ${fields}`);
+        // A logger may be async: its rejection (or a thenable that fails) is
+        // consumed here, so it never becomes an unhandled rejection.
+        Promise.resolve(log(`Idea summary failed: idea ${id}, ${fields}`)).catch(() => {});
       } catch {
         // Logging trouble must not matter either.
       }
