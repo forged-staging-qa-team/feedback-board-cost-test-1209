@@ -179,7 +179,7 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
 
   // Vote totals and the requester's own flag come from the one query. With a
   // null user id (signed out) the EXISTS never matches, so voted is 0.
-  const listSelect = `SELECT id, title, description, created_at, status, note,
+  const listSelect = `SELECT id, title, description, created_at, status, note, summary,
             (SELECT COUNT(*) FROM votes WHERE votes.idea_id = ideas.id) AS votes,
             EXISTS (SELECT 1 FROM votes WHERE votes.idea_id = ideas.id AND votes.user_id = ?) AS voted
        FROM ideas WHERE merged_into IS NULL ORDER BY `;
@@ -243,7 +243,7 @@ export function createApp({ db, attemptLimit, siteSettings, newIdeaEmail, weathe
     const created_at = new Date().toISOString();
     const { lastInsertRowid } = insertIdea.run(title, description, created_at);
     const id = Number(lastInsertRowid);
-    res.status(201).json({ id, title, description, created_at, status: 'under_review', note: '', votes: 0, voted: false });
+    res.status(201).json({ id, title, description, created_at, status: 'under_review', note: '', summary: null, votes: 0, voted: false });
     notifyNewIdea({ id, title });
   });
 
