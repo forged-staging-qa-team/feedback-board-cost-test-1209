@@ -40,6 +40,7 @@ describe('POST /api/ideas', () => {
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ title: 'Dark mode', description: 'Please add it.' });
     expect(Object.keys(res.body).sort()).toEqual(['created_at', 'description', 'id', 'note', 'status', 'summary', 'title', 'voted', 'votes']);
+    expect(res.body.summary).toBeNull();
     const t = Date.parse(res.body.created_at);
     expect(t).toBeGreaterThanOrEqual(before);
     expect(t).toBeLessThanOrEqual(Date.now());
@@ -314,6 +315,31 @@ describe('GET /api/ideas', () => {
     expect(res.status).toBe(200);
     expect(res.body).toHaveLength(150);
     expect(new Set(res.body.map((i) => i.id)).size).toBe(150);
+  });
+  it.each(['', '?sort=votes', '?sort=new'])('returns each idea\'s stored summary text, or null when it has none, for %s', async (q) => {
+    ins('none', '2024-01-01T00:00:00.000Z');
+    ins('plain', '2024-01-02T00:00:00.000Z');
+    ins('unicode', '2024-01-03T00:00:00.000Z');
+    ins('empty', '2024-01-04T00:00:00.000Z');
+    ins('markup', '2024-01-05T00:00:00.000Z');
+    const setSummary = db.prepare('UPDATE ideas SET summary = ? WHERE title = ?');
+    setSummary.run('Adds a dark theme. It eases night reading.', 'plain');
+    setSummary.run('Ajoute un thème sombre 🌙. Deux lignes.', 'unicode');
+    setSummary.run('', 'empty');
+    setSummary.run('<b>Bold</b> & "quoted". Second sentence.', 'markup');
+    const posted = await post({ title: 'posted', description: 'x' });
+    expect(posted.body.summary).toBeNull();
+    const res = await request(app).get(`/api/ideas${q}`);
+    expect(res.status).toBe(200);
+    const byTitle = Object.fromEntries(res.body.map((i) => [i.title, i.summary]));
+    expect(byTitle).toStrictEqual({
+      none: null,
+      plain: 'Adds a dark theme. It eases night reading.',
+      unicode: 'Ajoute un thème sombre 🌙. Deux lignes.',
+      empty: '',
+      markup: '<b>Bold</b> & "quoted". Second sentence.',
+      posted: null,
+    });
   });
   it('shows a posted idea at the top', async () => {
     ins('seed', '2020-01-01T00:00:00.000Z');
