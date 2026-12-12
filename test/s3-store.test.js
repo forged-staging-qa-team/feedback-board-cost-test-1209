@@ -329,3 +329,128 @@ describe('default client', () => {
     expect(clientConfigs).toEqual([]);
   });
 });
+
+// Finding 1: a Web ReadableStream body (what the SDK returns outside Node) is
+// read through a locked reader, so on timeout the reader itself must be
+// canceled and released, not the locked stream.
+describe('get with a Web ReadableStream body', () => {
+  function webStream({ chunks = [], stall = true } = {}) {
+    const state = { cancelled: false };
+    const queue = [...chunks];
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (queue.length) {
+          controller.enqueue(queue.shift());
+          return undefined;
+        }
+        if (stall) return new Promise(() => {});
+        controller.close();
+        return undefined;
+      },
+      cancel() { state.cancelled = true; },
+    });
+    return { stream, state };
+  }
+
+  it('cancels and unlocks a stalled stream on timeout', async () => {
+    vi.useFakeTimers();
+    const { stream, state } = webStream();
+    const client = fakeClient(async () => ({ Body: stream, ContentType: 'image/png' }));
+    const pending = storeWith(client).get({ key: KEY });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(state.cancelled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.cancelled).toBe(true);
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a stream that stalls after its first chunk on timeout', async () => {
+    vi.useFakeTimers();
+    const { stream, state } = webStream({ chunks: [new Uint8Array([1, 2, 3])] });
+    const client = fakeClient(async () => ({ Body: stream, ContentType: 'image/png' }));
+    const pending = storeWith(client).get({ key: KEY });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.cancelled).toBe(true);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('cancels and unlocks a stream that passes the picture limit', async () => {
+    const { stream, state } = webStream({
+      chunks: [new Uint8Array(MAX_PICTURE_BYTES), new Uint8Array(1)],
+    });
+    const client = fakeClient(async () => ({ Body: stream, ContentType: 'image/png' }));
+    expect(await storeWith(client).get({ key: KEY })).toEqual({ ok: false, kind: 'too_large' });
+    expect(state.cancelled).toBe(true);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('still reads a complete stream into bytes', async () => {
+    const { stream } = webStream({
+      chunks: [new Uint8Array([4, 5]), new Uint8Array([6])],
+      stall: false,
+    });
+    const client = fakeClient(async () => ({ Body: stream, ContentType: 'image/webp' }));
+    const result = await storeWith(client).get({ key: KEY });
+    expect(result.ok).toBe(true);
+    expect([...result.body]).toEqual([4, 5, 6]);
+    expect(result.contentType).toBe('image/webp');
+    expect(stream.locked).toBe(false);
+  });
+
+  it('closes a plain async iterator body that stalls, on timeout', async () => {
+    vi.useFakeTimers();
+    const closed = vi.fn(async () => ({ done: true }));
+    const body = {
+      [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}), return: closed }),
+    };
+    const client = fakeClient(async () => ({ Body: body }));
+    const pending = storeWith(client).get({ key: KEY });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(await pending).toEqual({ ok: false, kind: 'timeout' });
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Finding 2: every method resolves a safe failure, whatever it is given or
+// whatever the client throws.
+describe('never rejects', () => {
+  it.each(['put', 'get', 'delete'])('%s resolves a failure for a null argument without sending', async (method) => {
+    const client = fakeClient(async () => ({}));
+    const result = await storeWith(client)[method](null);
+    expect(result).toEqual({ ok: false, kind: 'network' });
+    expect(client.send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['put', 'get', 'delete'])('%s resolves a failure when reading the argument throws', async (method) => {
+    const client = fakeClient(async () => ({}));
+    const arg = { get key() { throw new Error(`${ERROR_MESSAGE} ${SECRET}`); } };
+    const result = await storeWith(client)[method](arg);
+    expect(result).toEqual({ ok: false, kind: 'network' });
+    expectSafe(result);
+  });
+
+  it.each(['put', 'get', 'delete'])('%s resolves network when the thrown error cannot be inspected', async (method) => {
+    const client = fakeClient(() => {
+      throw { get $metadata() { throw new Error(ERROR_MESSAGE); }, get name() { throw new Error(ERROR_MESSAGE); } };
+    });
+    const result = await storeWith(client, { getTimeoutMs: 100, putTimeoutMs: 100 })[method]({ key: KEY });
+    expect(result).toEqual({ ok: false, kind: 'network' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['put', 'get', 'delete'])('%s still succeeds with a normal argument', async (method) => {
+    const client = fakeClient(async () => ({ Body: Buffer.from([1]), ContentType: 'image/png' }));
+    const result = await storeWith(client)[method]({ key: KEY, body: Buffer.from([1]), contentType: 'image/png' });
+    expect(result.ok).toBe(true);
+  });
+
+  it('the factory accepts a null options object', () => {
+    expect(() => createS3Store(null)).not.toThrow();
+  });
+});
