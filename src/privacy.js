@@ -107,7 +107,7 @@ export function renderPrivacyPage(settings = defaultSettings, { weather = false 
 </head>
 <body>
   <main>
-    <h1>Privacy</h1>${sections.join('')}
+    <h1>Your privacy</h1>${sections.join('')}
   </main>
   <footer class="site-footer"><a href="/privacy">Privacy</a></footer>
 </body>
